@@ -2,7 +2,7 @@
 import csv
 from pathlib import Path
 
-from .models import Company
+from .models import Company, Price
 
 CSV = Path(__file__).resolve().parent.parent / "data" / "companies.csv"
 
