@@ -12,6 +12,7 @@ from .ingest.cse import SLT, CSEClient
 
 log = logging.getLogger("uvicorn.error")
 TICK_SECONDS = 300
+REPORT_BATCH = 30      # reports read per run; while more are waiting the next run follows within minutes
 
 
 def quotes_due(now, last_run, last_attempt, hour=15, minute=0):
@@ -50,17 +51,24 @@ async def tick():
                     log.info("Scheduler: history backfilled for %s companies", n)
             finally:
                 await jobs.release("backfill", success=True, companies=n)
-        for name, hours, mins, work in (("reports", 20, 120, lambda: reports.sync_reports(client, 25, say=lambda m: None)),
+        for name, hours, mins, work in (("reports", 3, 120, lambda: reports.sync_reports(client, REPORT_BATCH, say=lambda m: None)),
                                         ("directors", 24 * 7, 60, lambda: reports.sync_directors(client, say=lambda m: None)),
                                         ("dividends", 20, 10, lambda: reports.sync_dividends(client, say=lambda m: None))):
             j = await jobs.get_job(name)
             last = jobs.utc(j.last_run) if j else None
             tried = jobs.utc((j.meta or {}).get("last_attempt")) if j else None
-            if reports_due(now, last, tried, hours) and await jobs.acquire(name, mins):
-                ok = False
+            backlog = bool(j and (j.meta or {}).get("backlog"))
+            if name == "reports" and backlog:      # still reports left to read: carry on every few minutes, not every 3 hours
+                hours, backoff = 0.1, 0.1
+            else:
+                backoff = 3
+            if reports_due(now, last, tried, hours, backoff) and await jobs.acquire(name, mins):
+                ok, meta = False, {}
                 try:
                     res = await work()
                     ok = True
+                    if name == "reports":
+                        meta["backlog"] = bool(res and res[0] >= REPORT_BATCH)
                     log.info("Scheduler: %s done %s", name, res)
                 except Exception as e:  # a changed CSE response must not stop the other jobs
                     log.warning("Scheduler: %s failed: %s", name, e)
@@ -68,14 +76,14 @@ async def tick():
                     continue
                 finally:
                     if ok:
-                        await jobs.release(name, success=True, error=None)
+                        await jobs.release(name, success=True, error=None, **meta)
     finally:
         await client.aclose()
 
 
-def reports_due(now, last_run, last_attempt, every_hours):
-    """Pure decision function: the report jobs run at most once per `every_hours`, retrying a failure after 3 hours."""
-    if last_attempt and now - last_attempt < timedelta(hours=3):
+def reports_due(now, last_run, last_attempt, every_hours, backoff_hours=3):
+    """Pure decision function: the report jobs run at most once per `every_hours`, retrying a failure after `backoff_hours`."""
+    if last_attempt and now - last_attempt < timedelta(hours=backoff_hours):
         return False
     return last_run is None or now - last_run > timedelta(hours=every_hours)
 

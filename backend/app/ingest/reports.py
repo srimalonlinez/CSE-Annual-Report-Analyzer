@@ -11,8 +11,10 @@ from datetime import datetime, timezone
 
 import httpx
 
-from ..analytics.reports import (dps_from_text, match_company, name_on_first_pages, parse_directors, parse_dividends,
-                                 parse_shareholders, parse_statements)
+logging.getLogger("pypdf").setLevel(logging.CRITICAL)
+
+from ..analytics.reports import (
+    PARSER_VERSION, already_done, dps_from_text, is_financial_report, match_company, name_on_first_pages, parse_directors, parse_dividends, parse_shareholders, parse_statements, symbol_for, to_iso)
 from ..models import Company, Financials, Governance, ReportLog
 from .cse import ShapeError
 
@@ -59,7 +61,7 @@ def merge_dividends(rows, new):
 
 async def _log(path, symbol, status, note=""):
     row = await ReportLog.find_one(ReportLog.path == path) or ReportLog(path=path, status=status)
-    row.symbol, row.status, row.note, row.at = symbol, status, note[:300], datetime.now(timezone.utc)
+    row.symbol, row.status, row.note, row.ver, row.at = symbol, status, note[:300], PARSER_VERSION, datetime.now(timezone.utc)
     await row.save()
 
 
@@ -93,28 +95,74 @@ async def apply_report(symbol, name, text, source_label, path=None):
     return status, "; ".join(did) or "nothing recognised"
 
 
-async def sync_reports(client, limit=25, say=print, http=None):
+_LIST = {"at": 0.0, "days": 0, "rows": None}
+
+
+async def list_reports(client, since_days=450, stock_ids=None, say=print):
+    """Financial-report listing. Called with no filters the CSE returns only its 8 newest uploads, so ask for a date range
+    (fromDate/toDate, YYYY-MM-DD). The full list (about 2,000 rows) is kept for 20 minutes so many callers share one request."""
+    import time
+    from datetime import timedelta
+    if stock_ids is None and _LIST["rows"] is not None and _LIST["days"] >= since_days and time.time() - _LIST["at"] < 1200:
+        return _LIST["rows"]
+    today = datetime.now(timezone.utc).date()
+    form = {"fromDate": (today - timedelta(days=since_days)).isoformat(), "toDate": today.isoformat()}
+    if stock_ids:
+        form["companyIds"] = ",".join(str(i) for i in stock_ids)
+    keys = ("reqFinancialAnnouncemnets", "reqFinancialAnnouncements")
+    try:
+        rows = items_of(await client.post("getFinancialAnnouncement", **form), keys)
+        say(f"filtered request {form}: {len(rows)} rows")
+        if rows:
+            if stock_ids is None:
+                _LIST.update(at=time.time(), days=since_days, rows=rows)
+            return rows
+    except Exception as e:
+        say(f"filtered request failed ({type(e).__name__}: {str(e)[:100]}), using the unfiltered list")
+    return items_of(await client.post("getFinancialAnnouncement"), keys)
+
+
+def order_reports(rows):
+    """Newest first, but every company's newest report before anyone's second one: each company gets its latest
+    statements early, and older history fills in afterwards."""
+    rank, out = {}, []
+    for r in sorted(rows, key=lambda r: r.get("manualDate") or 0, reverse=True):
+        k = str(r.get("symbol") or r.get("name") or "")
+        rank[k] = rank.get(k, -1) + 1
+        out.append((rank[k], -(r.get("manualDate") or 0), r))
+    out.sort(key=lambda t: (t[0], t[1]))
+    return [t[2] for t in out]
+
+
+async def sync_reports(client, limit=25, say=print, http=None, symbols=None, since_days=450, debug_dir=None, retry=False, stats=None):
     """Download new financial-report PDFs listed by the CSE and store what can be read reliably."""
-    raw = await client.post("getFinancialAnnouncement")
-    rows = items_of(raw, ("reqFinancialAnnouncemnets", "reqFinancialAnnouncements"))
-    cos = [(c.symbol, c.name) for c in await Company.find_all().to_list()]
+    stats = stats if stats is not None else {}
+    allc = await Company.find_all().to_list()
+    rows = await list_reports(client, since_days, None, say)
+    cos = [(c.symbol, c.name) for c in allc if not symbols or c.symbol in symbols]
     names = dict(cos)
-    done = {r.path async for r in ReportLog.find_all()}
-    rows = sorted((r for r in rows if r.get("path")), key=lambda r: str(r.get("uploadedDate") or r.get("manualDate") or ""), reverse=True)
+    done = {r.path async for r in ReportLog.find_all() if already_done(r.status, r.ver, retry)}
+    kinds = {}
+    for r in rows:
+        k = str(r.get("fileText") or "?")[:60]
+        kinds[k] = kinds.get(k, 0) + 1
+    say(f"{len(rows)} listed documents; types: " + ", ".join(f"{k} x{v}" for k, v in sorted(kinds.items(), key=lambda kv: -kv[1])[:8]))
+    fin_rows = [r for r in rows if r.get("path") and is_financial_report(r.get("fileText"))]
+    mine = [r for r in fin_rows if symbol_for(r.get("symbol"), r.get("name"), cos)]
+    pending = [r for r in order_reports(mine) if r["path"] not in done and r["path"].lower().endswith(".pdf")]
+    stats.update(listed=len(rows), financial=len(fin_rows), for_these_companies=len(mine), pending=len(pending))
+    say(f"{len(fin_rows)} look like financial reports; {len(mine)} for the selected companies; {len(pending)} not processed yet")
     own = http is None
     http = http or httpx.AsyncClient(timeout=60, headers={"User-Agent": client.http.headers.get("User-Agent", "")}, follow_redirects=True)
     n = ok = 0
     try:
-        for r in rows:
+        for r in pending:
             path = r["path"]
-            if path in done or not path.lower().endswith(".pdf"):
-                continue
-            sym = match_company(f"{r.get('fileText') or ''} {path}", cos)
-            if not sym:
-                continue
+            sym = symbol_for(r.get("symbol"), r.get("name"), cos)
             if n >= limit:
                 break
             n += 1
+            text = None
             try:
                 resp = await http.get(CDN + path.lstrip("/"))
                 resp.raise_for_status()
@@ -123,9 +171,14 @@ async def sync_reports(client, limit=25, say=print, http=None):
             except Exception as e:  # one bad file must not stop the run
                 status, note = "skipped", f"{type(e).__name__}: {str(e)[:120]}"
             await _log(path, sym, status, note)
+            if debug_dir and status != "ok" and text is not None:
+                import os
+                os.makedirs(debug_dir, exist_ok=True)
+                with open(os.path.join(debug_dir, f"{sym}_{path.split('/')[-1]}.txt"), "w", encoding="utf-8") as fh:
+                    fh.write(f"# {sym} {r.get('fileText')} -> {status}: {note}\n{text[:150000]}")
             ok += status == "ok"
             say(f"{sym}: {status} ({note})")
-            await asyncio.sleep(1)
+            await asyncio.sleep(0.5)
     finally:
         if own:
             await http.aclose()
@@ -155,24 +208,26 @@ async def sync_directors(client, symbols=None, say=print):
 
 
 async def sync_dividends(client, say=print):
-    """Dividend announcements (cash dividends) from the CSE's approved announcements."""
+    """Dividend announcements (cash dividends) from the CSE's approved announcements. The feed carries only the
+    most recent announcements and names the company but leaves 'symbol' empty, so rows are matched by name."""
     rows = items_of(await client.post("approvedAnnouncement"), ("approvedAnnouncements",))
+    cos = [(c.symbol, c.name) for c in await Company.find_all().to_list()]
     by = {}
     for r in rows:
         cat = str(r.get("announcementCategory") or "").upper()
-        sym, rec = r.get("symbol"), str(r.get("recordDate") or "")[:10]
-        if "DIVIDEND" not in cat or not sym or not re.match(r"\d{4}-\d{2}-\d{2}", rec):
+        if "DIVIDEND" not in cat:
             continue
-        dps = dps_from_text(" ".join(str(r.get(k) or "") for k in ("allotment", "type", "announcementCategory")))
-        if dps:
+        sym = symbol_for(r.get("symbol"), r.get("company"), cos)
+        rec = to_iso(r.get("recordDate")) or to_iso(r.get("xd")) or to_iso(r.get("paymentDate"))
+        dps = dps_from_text(" ".join(str(r.get(k) or "") for k in ("allotment", "type", "remarks", "announcementCategory")))
+        if sym and rec and dps:
             by.setdefault(sym, []).append({"year": int(rec[:4]), "dps": dps, "record_date": rec, "kind": cat.lower()})
     n = 0
     for sym, recs in by.items():
-        if not await Company.find_one(Company.symbol == sym):
-            continue
         fin = await Financials.find_one(Financials.symbol == sym) or Financials(symbol=sym, source="extracted")
         fin.dividends, fin.updated_at = merge_dividends(fin.dividends, recs), datetime.now(timezone.utc)
         await fin.save()
         n += 1
-    say(f"Dividend records stored for {n} companies")
+    say(f"{len(rows)} announcements read, {sum(1 for r in rows if 'DIVIDEND' in str(r.get('announcementCategory') or '').upper())} dividend ones; "
+        f"dividend records stored for {n} companies")
     return n

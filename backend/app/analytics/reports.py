@@ -7,11 +7,16 @@ from datetime import date
 
 MONTHS = {m: i for i, m in enumerate(["january", "february", "march", "april", "may", "june", "july", "august", "september",
                                        "october", "november", "december"], 1)}
+# Bump this whenever the parsers improve: reports that were rejected or skipped by an older version are retried
+# automatically (no one has to run commands by hand after a deployment).
+PARSER_VERSION = 2
+
 NUM = re.compile(r"\(?-?\d[\d,]*(?:\.\d+)?\)?")
 
 # label patterns, tried in order; the first line that starts with the label and carries a number wins
 LABELS = {
-    "revenue": [r"revenue", r"turnover", r"net sales", r"gross written premium", r"total (operating )?income"],
+    "revenue": [r"(total |net |gross )?revenue", r"turnover", r"(net |gross |total )?sales", r"gross written premium", r"gross income",
+                r"total (operating )?income", r"net operating income", r"interest income"],
     "cogs": [r"cost of (sales|goods sold|revenue)"],
     "operating_income": [r"(profit|results?)( from)? operating activities", r"operating profit", r"profit from operations"],
     "finance_cost": [r"finance (costs?|expenses?)", r"interest expenses?"],
@@ -219,25 +224,90 @@ def match_company(hay, companies):
 
 
 def name_on_first_pages(text, name):
+    """The company's name appears near the start of the report. The CSE listing already ties each file to a company, so this
+    is only a safeguard: the whole name, or most of its words (reports abbreviate 'Merchant Bank of Sri Lanka & Finance')."""
     n = norm_name(name)
-    return bool(n) and n in norm_name(text[:6000])
+    if not n:
+        return False
+    head = norm_name(text[:15000])
+    if n in head:
+        return True
+    words = [w for w in n.split() if len(w) > 2]
+    return len(words) >= 3 and sum(w in head.split() for w in words) / len(words) >= 0.6
 
 
 def parse_directors(raw):
-    """companyProfile -> [{'name', 'role', 'type'}] from infoCompanyDirector (firstName, lastName, description)."""
+    """companyProfile -> [{'name', 'role', 'type'}] from infoCompanyDirector.
+    The CSE puts the role in brackets after the first name, e.g. firstName "S.D. (Non-Executive Director)", lastName "Perera"."""
     rows = raw.get("infoCompanyDirector") if isinstance(raw, dict) else None
     out = []
     for r in rows or []:
-        name = " ".join(x for x in ((r.get("firstName") or "").strip(), (r.get("lastName") or "").strip()) if x)
+        first, last = str(r.get("firstName") or "").strip(), str(r.get("lastName") or "").strip()
+        m = re.search(r"\(([^)]*)\)", first)
+        desc = m.group(1) if m else ""
+        first = re.sub(r"\([^)]*\)", " ", first)
+        name = re.sub(r"\s+", " ", f"{first} {last}").strip()
         if not name:
             continue
-        desc = re.sub(r"<[^>]+>", " ", str(r.get("description") or ""))
-        desc = re.sub(r"\s+", " ", desc).strip()
+        extra = re.sub(r"<[^>]+>", " ", str(r.get("description") or ""))
+        desc = re.sub(r"\s+", " ", f"{desc} {extra}").strip()
         low = desc.lower()
         typ = ("Independent Non-Executive" if "independent" in low and "non-independent" not in low and "non independent" not in low
                else "Non-Executive" if "non-executive" in low or "non executive" in low
                else "Executive" if "executive" in low or "managing director" in low or "chief executive" in low else "")
+        detail = re.search(r"director\s*-\s*([^/()]+)$", desc, re.I)
         role = ("Chairman" if "chairman" in low or "chairperson" in low else "Managing Director" if "managing director" in low
-                else "Chief Executive Officer" if "chief executive" in low else "Director")
+                else "Chief Executive Officer" if "chief executive" in low
+                else f"Director - {detail.group(1).strip()}" if detail else "Director")
         out.append({"name": name, "role": role, "type": typ})
     return out
+
+
+_MON = {m: i + 1 for i, m in enumerate("jan feb mar apr may jun jul aug sep oct nov dec".split())}
+
+
+def to_iso(v):
+    """CSE dates come as epoch milliseconds, ISO strings or '24 Dec 2026'. -> 'YYYY-MM-DD' or None."""
+    if v in (None, ""):
+        return None
+    if isinstance(v, (int, float)) and v > 1e9:
+        from datetime import datetime, timedelta, timezone
+        return (datetime.fromtimestamp(v / 1000, timezone.utc) + timedelta(hours=5, minutes=30)).strftime("%Y-%m-%d")
+    t = str(v).strip()
+    m = re.match(r"(\d{4})-(\d{2})-(\d{2})", t)
+    if m:
+        return m.group(0)
+    m = re.match(r"(\d{1,2})\s+([A-Za-z]{3})[a-z]*\.?\s+(\d{4})", t)
+    if m and m.group(2).lower() in _MON:
+        return f"{m.group(3)}-{_MON[m.group(2).lower()]:02d}-{int(m.group(1)):02d}"
+    return None
+
+
+FIN_YES = ("financial statement", "interim", "quarter", "annual report", "audited")
+FIN_NO = ("trust deed", "prospectus", "articles of association", "memorandum", "circular", "debenture")
+
+
+def is_financial_report(text):
+    """Is this listing row (its fileText) a financial statement / annual report rather than a deed or prospectus?"""
+    t = (text or "").lower()
+    return any(k in t for k in FIN_YES) and not any(k in t for k in FIN_NO)
+
+
+def symbol_for(row_symbol, row_name, companies):
+    """Match a CSE listing row to our symbol. The feed gives short symbols ('AAF'); ours are 'AAF.N0000'.
+    Ordinary shares (.N) win over other classes; falls back to the company name."""
+    pre = str(row_symbol or "").split(".")[0].strip().upper()
+    if pre:
+        c = [s for s, _ in companies if s.split(".")[0].upper() == pre]
+        if c:
+            return sorted(c, key=lambda s: (".N" not in s.upper(), s))[0]
+    return match_company(row_name or "", companies)
+
+
+
+
+def already_done(status, ver, retry=False):
+    """Should a report we have logged before be left alone? Good extractions always; failures only until the parser improves."""
+    if status == "ok":
+        return True
+    return (not retry) and (ver or 0) >= PARSER_VERSION

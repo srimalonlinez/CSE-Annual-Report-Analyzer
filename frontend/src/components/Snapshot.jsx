@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
-import { f2, big, pc, nx, xx } from "../util";
-import { Band, Card, C, Chart, Donut, Intraday, KV, RangeRow, Table, Tile, Toggle, Waterfall, Legend, bandColor } from "./charts";
+import { f2, big, pc, nx, xx, sg } from "../util";
+import { Band, Card, C, Chart, Donut, KV, RangeRow, Table, Tile, Toggle, Waterfall, Legend, bandColor } from "./charts";
 
 const newest = (ps, n = 5) => ps.slice(-n).reverse();
 const cell = (p, k, neg, f = big) => (p[k] == null ? "—" : f(neg ? -p[k] : p[k]));
@@ -60,6 +60,30 @@ function Dividends({ fin }) {
   );
 }
 
+
+/* Last price + change + last 60 daily closes with a dashed previous-close line (real stored closes only) */
+function PriceCard({ d }) {
+  const up = (d.chg || 0) >= 0, col = up ? "var(--up)" : "var(--dn)", cs = (d.c || []).slice(-60);
+  const W = 600, H = 170, prev = d.prev;
+  const all = prev != null ? [...cs, prev] : cs, mn = Math.min(...all), mx = Math.max(...all);
+  const X = (i) => (i / (cs.length - 1)) * W, Y = (v) => H - ((v - mn) / (mx - mn || 1)) * (H - 12) - 6;
+  return (
+    <section className="card span">
+      <div className="pc-head">
+        <div><div className="k">Last traded price</div><div className="big">Rs. {f2(d.last)}</div></div>
+        {d.last != null && <div className="v" style={{ color: col }}>{up ? "▲" : "▼"} {f2(Math.abs(d.chg))} ({sg(d.chgP)})</div>}
+      </div>
+      {cs.length > 1 ? <>
+        <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" className="pc-svg">
+          <polyline fill="none" stroke="var(--ac)" strokeWidth="2" vectorEffect="non-scaling-stroke" points={cs.map((v, i) => X(i) + "," + Y(v)).join(" ")} />
+          {prev != null && <line x1="0" x2={W} y1={Y(prev)} y2={Y(prev)} stroke="var(--mut)" strokeDasharray="5 5" vectorEffect="non-scaling-stroke" />}
+        </svg>
+        <div className="k sm">Last {cs.length} sessions (daily closes) · dashed line = previous close Rs. {f2(prev)}</div></>
+        : <div className="k sm" style={{ marginTop: 8 }}>Previous close Rs. {f2(prev)}. The chart appears once daily history is stored.</div>}
+    </section>
+  );
+}
+
 function MarketSide({ d, fin }) {
   const have = fin && fin.available, cap = have ? fin.capital : null, vs = have ? fin.val_summary : null;
   const parts = vs && vs.mcap ? [["Market Cap", vs.mcap, C.blue], ["Revenue", vs.revenue, C.teal], ["Net income", vs.net_income, C.cyan]] : null;
@@ -69,7 +93,7 @@ function MarketSide({ d, fin }) {
       <section className="card span">
         <h4>Market snapshot</h4><div className="k" style={{ marginBottom: 12 }}>Real-time statistics & fundamentals</div>
         <div className="cards">
-          <Card title="Today's intra-day activity" right={<b>Rs. {f2(d.last)}</b>} span><Intraday sym={d.sym} prev={d.prev} /></Card>
+          <PriceCard d={d} />
           <Card title="Trading price ranges">
             <RangeRow label="DAY RANGE" lo={d.dayLo} hi={d.dayHi} v={d.last} />
             <RangeRow label="52W RANGE" lo={d.lo52} hi={d.hi52} v={d.last} />
@@ -206,9 +230,18 @@ export { MarketSide, FinSide };
 export default function Snapshot({ d }) {
   const [sub, setSub] = useState("Snapshot"), [fin, setFin] = useState(undefined);
   useEffect(() => { setFin(undefined); api(`/companies/${d.sym}/financials`).then(setFin, () => setFin({ available: false })); }, [d.sym]);
+  /* While the server is reading this company's reports from the CSE, check again every few seconds. */
+  const st = fin && !fin.available ? fin.sync?.state : null, loading = st === "running" || st === "queued";
+  useEffect(() => {
+    if (!loading) return undefined;
+    const t = setTimeout(() => api(`/companies/${d.sym}/financials`).then(setFin, () => {}), 5000);
+    return () => clearTimeout(t);
+  }, [loading, fin, d.sym]);
   return (<>
     <div className="seg">{["Snapshot", "Financials"].map((s) => <button key={s} className={sub === s ? "on" : ""} onClick={() => setSub(s)}>{s}</button>)}</div>
-    {fin && !fin.available && <div className="warn row" style={{ alignItems: "center" }}><span>Financial statements are not loaded for this company yet, so those sections are empty. They are read from the company's published reports; the data loader runs automatically and fills this in once it has processed them.</span></div>}
+    {fin && !fin.available && (loading
+      ? <div className="warn row" style={{ alignItems: "center" }}><span className="spin" /><span>Reading this company's latest reports from the CSE. This takes about a minute; the page fills in by itself.</span></div>
+      : <div className="warn"><span>No financial statements could be read for this company yet{fin.sync?.note ? ` (${fin.sync.note})` : ""}. The server keeps trying new reports automatically, so check back later.</span></div>)}
     {fin && fin.available && <div className="sm mut" style={{ margin: "4px 0 8px" }}>Source: {fin.source === "extracted" ? "company reports published on the CSE website (read automatically)" : fin.source}. Updated {fin.updated_at.slice(0, 10)}.</div>}
     {fin && fin.available && fin.checks.length > 0 && <div className="warn">Data checks: {fin.checks.join("; ")}</div>}
     {fin === undefined ? <div className="mut">Loading…</div> : sub === "Snapshot" ? <MarketSide d={d} fin={fin} /> : <FinSide d={d} fin={fin} />}

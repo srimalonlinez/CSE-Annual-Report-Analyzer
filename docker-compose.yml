@@ -13,7 +13,6 @@ services:
       JWT_SECRET: ${JWT_SECRET:-change-me}
       CORS_ORIGINS: http://localhost:5173
       AUTO_SEED: "true"
-      DEMO_DATA: "false"          # true = simulated demo prices (offline demos only)
       SCHEDULER_ENABLED: "true"   # automatic quote + history updates
     depends_on: [mongo]
     ports: ["8000:8000"]

@@ -17,6 +17,7 @@ from ..analytics.forecast import SECTOR_PE
 from ..analytics.fundamentals import build
 from ..analytics.technicals import MIN_BARS as TECH_MIN, compute
 from ..ingest import live as livemod
+from ..ingest import reports as reportsmod
 from ..ingest.cse import CSEClient, normalize_ticks
 from ..ingest.flow import pressure
 from ..analytics.governance import top_holders
@@ -110,6 +111,43 @@ async def forecast_(symbol: str, rf: float = Query(9, ge=0, le=50), pe: float | 
     return out | {"enough": True, "has_eps": bool(eps and eps > 0)}
 
 
+_tasks: set = set()  # keeps background tasks referenced until they finish
+_od: dict = {}  # symbol -> {"state": "running" | "done", "at": epoch seconds, "note": str}  (on-demand report loading)
+
+
+async def _load_reports(symbol):
+    st = _od[symbol]
+    client = CSEClient(delay=0.3)
+    try:
+        info = {}
+        n, ok = await asyncio.wait_for(reportsmod.sync_reports(client, 8, say=lambda m: None, symbols=[symbol], since_days=800, stats=info), 240)
+        if n:
+            st["note"] = f"{n} report(s) read, {ok} stored"
+        elif not info.get("for_these_companies"):
+            st["note"] = f"the CSE lists no financial report for this company in the last 2 years ({info.get('financial', 0)} reports listed for all companies)"
+        else:
+            st["note"] = "all of this company's reports were already read and none could be parsed yet"
+    except Exception as e:  # shown to the user; the scheduler keeps trying in the background
+        st["note"] = f"could not read reports ({type(e).__name__})"
+    finally:
+        await client.aclose()
+        st["state"], st["at"] = "done", time.time()
+
+
+def _kick_reports(symbol):
+    """Opening a company that has no statements yet starts reading its reports from the CSE right away (at most one run
+    per company every 30 minutes, three at a time), instead of waiting for the scheduler to reach it."""
+    st = _od.get(symbol)
+    now = time.time()
+    if st is None or (st["state"] == "done" and now - st["at"] > 1800):
+        if sum(1 for v in _od.values() if v["state"] == "running") < 3:
+            st = _od[symbol] = {"state": "running", "at": now, "note": ""}
+            t = asyncio.get_running_loop().create_task(_load_reports(symbol))
+            _tasks.add(t)
+            t.add_done_callback(_tasks.discard)
+    return {"state": st["state"], "note": st["note"]} if st else {"state": "queued", "note": "busy, will retry"}
+
+
 @router.get("/{symbol}/financials")
 async def financials(symbol: str, _: User = Depends(current_user)):
     co = await _company(symbol)
@@ -121,7 +159,7 @@ async def financials(symbol: str, _: User = Depends(current_user)):
     shares = q.get("shares_issued") or (co.shares_m * 1e6 if co.shares_m else None)
     mcap = q.get("mcap") or (price * shares if price and shares else None)
     if not fin:
-        return {"available": False}
+        return {"available": False, "sync": _kick_reports(symbol)}
     return {"available": True, "source": fin.source, "currency": fin.currency,
             "updated_at": fin.updated_at.isoformat()} | build(fin, price, shares, mcap, bars)
 

@@ -6,11 +6,12 @@
   discover [--add]                 list/add securities the CSE reports that you lack
   probe-reports                    show raw CSE responses for reports, dividends and directors
   parse-pdf SRC [--symbol S --save]  read one report PDF (URL or file) and show what would be stored
-  sync-reports|sync-directors|sync-dividends  fetch real data from the CSE now (the server also does this on a schedule)
+  sync-reports [--symbols A,B] [--days N]|sync-directors|sync-dividends  fetch real data from the CSE now (the server also does this on a schedule)
   import-financials FILE.json      load real statements (format in README)"""
 import argparse
 import asyncio
 import json
+from pathlib import Path
 from datetime import datetime, timezone
 
 from beanie import init_beanie
@@ -96,6 +97,9 @@ async def probe_reports():
         for ep in ("getFinancialAnnouncement", "approvedAnnouncement"):
             print("==", ep)
             print(json.dumps(await c.post(ep), indent=1)[:2500])
+        rows = await reports.list_reports(c)
+        print("== getFinancialAnnouncement with a date range:", len(rows), "rows")
+        print(json.dumps(rows[:2], indent=1)[:1200])
         print("== companyProfile?symbol=AEL.N0000")
         print(json.dumps(await c.post_params("companyProfile", symbol="AEL.N0000"), indent=1)[:2500])
     finally:
@@ -118,12 +122,13 @@ async def parse_pdf(src, symbol, save):
         print(await reports.apply_report(symbol, co.name, text, "company report on the CSE website"))
 
 
-async def sync_cmd(what, limit):
+async def sync_cmd(what, limit, symbols=None, days=450, debug=False, retry=False):
     await _init()
     client = CSEClient()
     try:
         if what == "reports":
-            print("reports looked at / stored:", await reports.sync_reports(client, limit))
+            print("reports looked at / stored:", await reports.sync_reports(client, limit, symbols=symbols, since_days=days, retry=retry,
+                                                                  debug_dir=str(Path(__file__).resolve().parents[2] / "debug_reports") if debug else None))
         elif what == "directors":
             print("companies looked at / stored:", await reports.sync_directors(client))
         else:
@@ -156,6 +161,7 @@ if __name__ == "__main__":
     sp = sub.add_parser("parse-pdf"); sp.add_argument("src"); sp.add_argument("--symbol"); sp.add_argument("--save", action="store_true")
     for nm in ("sync-reports", "sync-directors", "sync-dividends"):
         sc = sub.add_parser(nm); sc.add_argument("--limit", type=int, default=25)
+        sc.add_argument("--symbols", default=""); sc.add_argument("--days", type=int, default=450); sc.add_argument("--debug", action="store_true"); sc.add_argument("--retry", action="store_true")
     sub.add_parser("import-governance").add_argument("path")
     for name in ("quotes", "backfill", "sync"):
         s = sub.add_parser(name); s.add_argument("--symbols", default=""); s.add_argument("--limit", type=int, default=0)
@@ -171,7 +177,7 @@ if __name__ == "__main__":
     elif a.cmd == "parse-pdf":
         asyncio.run(parse_pdf(a.src, a.symbol, a.save))
     elif a.cmd.startswith("sync-"):
-        asyncio.run(sync_cmd(a.cmd[5:], a.limit))
+        asyncio.run(sync_cmd(a.cmd[5:], a.limit, [x for x in a.symbols.split(",") if x] or None, a.days, a.debug, a.retry))
     elif a.cmd == "import-financials":
         asyncio.run(import_financials(a.path))
     elif a.cmd == "import-governance":

@@ -115,3 +115,90 @@ def test_merge_helpers_and_due():
     now = datetime(2026, 12, 21, tzinfo=timezone.utc)
     assert reports_due(now, None, None, 20) and not reports_due(now, now - timedelta(hours=5), None, 20)
     assert not reports_due(now, None, now - timedelta(hours=1), 20) and reports_due(now, now - timedelta(hours=21), None, 20)
+
+
+# ---- real CSE response shapes (copied from `probe-reports` output) ----
+def test_directors_real_shape():
+    from app.analytics.reports import parse_directors
+    raw = {"infoCompanyDirector": [
+        {"directorId": 5032, "firstName": "S.H.S. (Executive Director/Director - Business Development)", "lastName": "Mendis", "description": None},
+        {"directorId": 5751, "firstName": "S.D. (Non-Executive Director)", "lastName": "Perera", "description": None},
+        {"directorId": 15140, "firstName": "R. P. (Independent Non-Executive Director)", "lastName": "Pathirana", "description": None},
+        {"directorId": 16115, "firstName": "C.V. (Senior Independent Non Executive Director)", "lastName": "Kulatilaka", "description": None}]}
+    d = parse_directors(raw)
+    assert [x["name"] for x in d] == ["S.H.S. Mendis", "S.D. Perera", "R. P. Pathirana", "C.V. Kulatilaka"]
+    assert d[0]["type"] == "Executive" and d[0]["role"] == "Director - Business Development"
+    assert d[1]["type"] == "Non-Executive"
+    assert d[2]["type"] == d[3]["type"] == "Independent Non-Executive"
+
+
+def test_listing_row_matching_and_filter():
+    from app.analytics.reports import is_financial_report, symbol_for
+    cos = [("AAF.N0000", "ASIA ASSET FINANCE PLC"), ("CBCF.N0000", "CBC FINANCE PLC"), ("AAF.X0000", "ASIA ASSET FINANCE PLC")]
+    assert symbol_for("AAF", "ASIA ASSET FINANCE PLC", cos) == "AAF.N0000"
+    assert symbol_for(None, "CBC FINANCE PLC", cos) == "CBCF.N0000"
+    assert symbol_for("ZZZ", "UNKNOWN LTD", cos) is None
+    for t in ("Trust Deed", "Prospectus", "Articles of Association"):
+        assert not is_financial_report(t)
+    assert is_financial_report("Interim Financial Statements - 30 September 2026")
+    assert is_financial_report("Annual Report 2025/26")
+
+
+def test_to_iso_formats():
+    from app.analytics.reports import to_iso
+    assert to_iso("24 Dec 2026") == "2026-12-24"
+    assert to_iso("2026-03-05T00:00:00") == "2026-03-05"
+    assert to_iso(1798114339000) == "2026-12-24"
+    assert to_iso(None) is None and to_iso("") is None
+
+
+def test_list_reports_uses_date_range_and_falls_back():
+    import asyncio
+    from app.ingest.reports import list_reports
+
+    class Ok:
+        calls = []
+        async def post(self, path, **form):
+            self.calls.append(form)
+            return {"reqFinancialAnnouncemnets": [{"path": "a.pdf"}]} if form else {"reqFinancialAnnouncemnets": []}
+
+    c = Ok()
+    rows = asyncio.run(list_reports(c, since_days=30, stock_ids=[1141, 642], say=lambda m: None))
+    f = c.calls[0]
+    assert rows == [{"path": "a.pdf"}] and f["companyIds"] == "1141,642" and f["fromDate"] < f["toDate"] and len(f["toDate"]) == 10
+
+    class Bad:
+        n = 0
+        async def post(self, path, **form):
+            self.n += 1
+            if form:
+                raise RuntimeError("400")
+            return {"reqFinancialAnnouncemnets": [{"path": "b.pdf"}]}
+
+    assert asyncio.run(list_reports(Bad(), say=lambda m: None)) == [{"path": "b.pdf"}]
+
+
+def test_failed_reports_retry_only_after_parser_improves():
+    from app.analytics.reports import PARSER_VERSION, already_done
+    assert already_done("ok", 0)
+    assert not already_done("rejected", PARSER_VERSION - 1)      # an older parser failed: try again automatically
+    assert already_done("rejected", PARSER_VERSION)              # current parser already failed on it: leave it
+    assert not already_done("skipped", PARSER_VERSION, retry=True)
+
+
+def test_every_company_gets_its_newest_report_first():
+    from app.ingest.reports import order_reports
+    rows = [{"symbol": "A", "path": "a_new", "manualDate": 300}, {"symbol": "A", "path": "a_old", "manualDate": 100},
+            {"symbol": "B", "path": "b_new", "manualDate": 200}, {"symbol": "B", "path": "b_old", "manualDate": 50},
+            {"symbol": "C", "path": "c_new", "manualDate": 10}]
+    got = [r["path"] for r in order_reports(rows)]
+    assert got == ["a_new", "b_new", "c_new", "a_old", "b_old"]
+
+
+def test_backlog_runs_follow_within_minutes():
+    from datetime import datetime, timedelta, timezone
+    from app.scheduler import reports_due
+    now = datetime.now(timezone.utc)
+    assert reports_due(now, now - timedelta(minutes=8), now - timedelta(minutes=8), 0.1, 0.1)
+    assert not reports_due(now, now - timedelta(minutes=2), now - timedelta(minutes=2), 0.1, 0.1)
+    assert not reports_due(now, now - timedelta(minutes=8), now - timedelta(minutes=8), 3, 3)

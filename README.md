@@ -96,13 +96,6 @@ Notes:
 - Market share, shares issued, par value and issue date use CSE quote fields when present; fields that are missing show "—".
 - Companies with no statements show a "not loaded yet" card. Nothing is made up.
 
-### See the full layout now (synthetic sample)
-```bash
-cd backend
-python -m app.ingest.run load-sample AEL.N0000      # attaches SYNTHETIC statements; the UI shows a SAMPLE banner
-```
-Sample numbers are internally consistent but are **not** the company's real results.
-
 ### Load real statements
 ```bash
 python -m app.ingest.run import-financials ael.json
@@ -186,3 +179,39 @@ Statements are read with simple label matching, then **checked**: the balance sh
 3. `python -m app.ingest.run sync-reports --limit 5` runs it once; then look at `report_log` for `ok` / `rejected` / `skipped` and the reason.
 
 `import-financials` and `import-governance` still exist for filling gaps by hand. The CSE terms apply to automated downloads; get a data licence before charging users.
+
+
+## Hosting (production)
+
+One small Linux server (about 2 GB RAM) is enough. Docker and a domain name pointing at the server are the only requirements.
+
+```bash
+git clone <your repo> && cd <repo>
+cp prod.env.example .env.prod        # set DOMAIN and a random JWT_SECRET
+docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
+```
+Caddy gets an HTTPS certificate for `DOMAIN` by itself. MongoDB is not exposed to the internet. Open ports 80 and 443 only.
+
+### Nothing to run by hand afterwards
+The backend schedules its own work while it runs:
+
+| Job | When | What |
+| --- | --- | --- |
+| quotes | after each market close | prices for every company |
+| live | every ~20 s in market hours | prices on the open page |
+| history | until complete, then daily | daily price bars |
+| reports | every 3 hours, 40 reports per run | CSE quarterly and annual report PDFs → statements, top shareholders |
+| directors | weekly | board of directors |
+| dividends | every 20 hours | dividend announcements |
+
+The first days fill the report backlog (about 1,800 reports a year, roughly 320 a day). After that only newly published reports are processed. A report that the parser could not read is logged in `report_log`; when the parser is improved in a new release (`PARSER_VERSION` in `app/analytics/reports.py`), those reports are retried automatically after you redeploy.
+
+### Backups and updates
+```bash
+docker compose -f docker-compose.prod.yml exec mongo mongodump --archive --gzip > backup-$(date +%F).gz   # daily, e.g. from cron
+git pull && docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build                    # update
+```
+
+### Before you charge anyone
+- Test from the server first: `docker compose -f docker-compose.prod.yml exec backend python -m app.ingest.run quotes --limit 3`. The CSE endpoints are unofficial, and a data-centre address may be treated differently from your home connection.
+- The CSE data and the report PDFs have licence terms; get CSE's written permission for commercial redistribution.

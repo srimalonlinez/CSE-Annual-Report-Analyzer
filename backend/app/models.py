@@ -93,6 +93,7 @@ class ReportLog(Document):
     symbol: str | None = None
     status: str
     note: str = ""
+    ver: int = 0                         # parser version that produced this status
     at: datetime = Field(default_factory=_now)
 
     class Settings:
