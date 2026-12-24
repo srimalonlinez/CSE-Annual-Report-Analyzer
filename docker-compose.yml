@@ -1,0 +1,28 @@
+services:
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    volumes: [mongo_data:/data/db]
+    ports: ["27017:27017"]   # remove in production
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    environment:
+      MONGO_URI: mongodb://mongo:27017
+      DB_NAME: cse_platform
+      JWT_SECRET: ${JWT_SECRET:-change-me}
+      CORS_ORIGINS: http://localhost:5173
+      AUTO_SEED: "true"
+      DEMO_DATA: "false"          # true = simulated demo prices (offline demos only)
+      SCHEDULER_ENABLED: "true"   # automatic quote + history updates
+    depends_on: [mongo]
+    ports: ["8000:8000"]
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    environment:
+      VITE_API_PROXY: http://backend:8000
+    depends_on: [backend]
+    ports: ["5173:5173"]
+volumes:
+  mongo_data:

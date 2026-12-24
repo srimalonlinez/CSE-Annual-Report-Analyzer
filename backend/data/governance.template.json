@@ -1,0 +1,14 @@
+{
+  "symbol": "CSLK.N0000",
+  "source": "annual_report",
+  "as_of": "31 March 2026",
+  "directors": [
+    {"name": "<full name as printed in the annual report>", "role": "Chairman", "type": "Independent Non-Executive"},
+    {"name": "<full name>", "role": "Managing Director", "type": "Executive"},
+    {"name": "<full name>", "role": "Director", "type": "Non-Executive"}
+  ],
+  "shareholders": [
+    {"name": "<holder 1 from the Twenty Largest Shareholders table>", "shares": 123456789, "pct": 26.25},
+    {"name": "<holder 2>", "shares": 100000000}
+  ]
+}

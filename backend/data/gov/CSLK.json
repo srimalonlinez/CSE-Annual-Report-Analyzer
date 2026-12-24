@@ -1,0 +1,26 @@
+{
+  "symbol": "CSLK.N0000",
+  "source": "Simply Wall St (third-party aggregator, not the annual report)",
+  "as_of": "18 Dec 2026, board list may be incomplete; shares rounded to 0.1 million",
+  "directors": [
+    {"name": "Hiran Arjuna Madanayake", "role": "Chairman", "type": "Non-Executive"},
+    {"name": "Pawan Tejwani", "role": "CEO and Managing Director", "type": "Executive"},
+    {"name": "Wickramasinghe Pathiranage Jayawardana", "role": "Director", "type": "Independent Non-Executive"},
+    {"name": "Deshini Abeyewardena", "role": "Director", "type": "Independent Non-Executive"},
+    {"name": "Rashmini Mather", "role": "Director", "type": "Independent Non-Executive"},
+    {"name": "Keerawella Patabandige Padmal Amarasiri", "role": "Director", "type": "Non-Executive"},
+    {"name": "Daya Wahalatanatri", "role": "Director", "type": "Non-Executive"}
+  ],
+  "shareholders": [
+    {"name": "ACL Cables PLC", "shares": 240039966, "pct": 51.00},
+    {"name": "Pawan Tejwani", "shares": 92199983, "pct": 19.59},
+    {"name": "S.R. Ranjanan", "shares": 28200000, "pct": 5.98},
+    {"name": "Insite Holdings (Pvt) Ltd", "shares": 12700000, "pct": 2.69},
+    {"name": "P & S Bakers (Pvt) Ltd", "shares": 9000000, "pct": 1.91},
+    {"name": "Nippon Life India Asset Management Limited", "shares": 5800000, "pct": 1.23},
+    {"name": "Hirdaramani Group of Companies", "shares": 5700000, "pct": 1.21},
+    {"name": "N.R. Rashmini", "shares": 4800000, "pct": 1.03},
+    {"name": "A. Weerasinghe", "shares": 3400000, "pct": 0.72},
+    {"name": "Tempest P E Partners (Private) Limited", "shares": 3200000, "pct": 0.68}
+  ]
+}
