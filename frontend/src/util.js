@@ -11,3 +11,5 @@ export const pc = (n, d = 1) => (n == null || Number.isNaN(n) ? "—" : n.toFixe
 export const nx = (n, d = 2) => (n == null || Number.isNaN(n) ? "—" : n.toFixed(d));
 export const xx = (n, d = 2) => (n == null || Number.isNaN(n) ? "—" : n.toFixed(d) + "x");
 export const hm = (ms) => new Date(ms).toLocaleTimeString("en-GB", { timeZone: "Asia/Colombo", hour: "2-digit", minute: "2-digit" });
+/* Tailwind text colour for a signed number (green up, red down). */
+export const tone = (n) => (n == null || Number.isNaN(n) ? "" : n >= 0 ? "text-up" : "text-down");

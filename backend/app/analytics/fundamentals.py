@@ -1,6 +1,8 @@
 """Rule-based ratio maths over stored financial statements. Pure functions, no I/O."""
 from datetime import date
 
+from .reports import normalize_period
+
 
 def _div(a, b):
     return a / b if a is not None and b not in (None, 0) else None
@@ -83,6 +85,7 @@ def build(fin, price, shares, mcap, bars, today=None):
     if not A and not Q:
         return {"periods": {"annual": [], "quarterly": []}}
     for p in A + Q:
+        normalize_period(p)   # fixes signs/debt in periods stored by older parser versions or imported by hand
         enrich(p, shares)
     for i, p in enumerate(Q):
         win = Q[i - 3:i + 1] if i >= 3 else []
@@ -96,14 +99,17 @@ def build(fin, price, shares, mcap, bars, today=None):
         p["pb"] = _div(px, p["ps"]["book"])
     latest, la = (Q[-1] if Q else A[-1]), (A[-1] if A else Q[-1])
     prior = (Q[-2] if len(Q) > 1 else A[-2] if len(A) > 1 and not Q else None)
-    eps_ttm = latest.get("eps_ttm") or la.get("eps")
+    # Full-year figures only: trailing four quarters, else the latest annual period. A single quarter's EPS or profit
+    # would make P/E about 4x too high and ROE/ROA about 4x too low, so without a full year they stay empty.
+    eps_ttm = latest.get("eps_ttm") or (A[-1].get("eps") if A else None)
+    year = A[-1] if A else None
     chg = lambda k: _pct(_div(latest[k] - prior[k], abs(prior[k]))) if prior and latest.get(k) is not None and prior.get(k) else None
-    ta = la.get("total_assets")
     return {
         "periods": {"annual": A, "quarterly": Q},
         "valuation": {"price": price, "eps": eps_ttm, "pe": _div(price, eps_ttm) if eps_ttm and eps_ttm > 0 else None,
                       "bvps": latest["ps"]["book"], "pb": _div(price, latest["ps"]["book"]),
-                      "roe": la["roe"], "roa": _pct(_div(la.get("net_income"), ta)), "mcap": mcap},
+                      "roe": year["roe"] if year else None,
+                      "roa": _pct(_div(year.get("net_income"), year.get("total_assets"))) if year else None, "mcap": mcap},
         "anatomy": {"label": latest["label"], "revenue": latest.get("revenue"), "pat": latest.get("net_income"),
                     "rev_chg": chg("revenue"), "pat_chg": chg("net_income"),
                     "tiles": [{"k": k, "v": latest.get(f), "m": _pct(_div(latest.get(f), latest.get("revenue"))) if k != "REVENUE" else None}

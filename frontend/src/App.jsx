@@ -1,33 +1,108 @@
 import { useEffect, useMemo, useState } from "react";
+import { ChartCandlestick, LogOut, Moon, Search, Star, Sun } from "lucide-react";
 import { api, authenticate, logout, refresh } from "./api";
-import { Info } from "./components/Panels";
-import Technicals from "./components/Technicals";
-import Snapshot from "./components/Snapshot";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "@/components/ui/input-group";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Separator } from "@/components/ui/separator";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Toggle } from "@/components/ui/toggle";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { cn } from "@/lib/utils";
 import Boundary from "./components/Boundary";
-import { Delta, LiveStrip, useFlash, useLive } from "./components/Live";
-import { big, f2, sg } from "./util";
-
+import Compare from "./components/Compare";
 import Forecast from "./components/Forecast";
+import Info from "./components/Info";
+import { Delta, LiveStrip, useFlash, useLive } from "./components/Live";
+import Snapshot from "./components/Snapshot";
+import Technicals from "./components/Technicals";
+import { Loading, Notice, Stat } from "./components/kit";
+import { applyTheme, setTheme, storedTheme } from "./theme";
+import { big, f2, sg, tone } from "./util";
 
 function Auth({ onUser }) {
-  const [mode, setMode] = useState("login"), [email, setEmail] = useState(""), [pw, setPw] = useState(""), [err, setErr] = useState(""), [busy, setBusy] = useState(false);
+  const [mode, setMode] = useState("login"), [email, setEmail] = useState(""), [pw, setPw] = useState("");
+  const [err, setErr] = useState(""), [busy, setBusy] = useState(false);
   const submit = async (e) => {
     e.preventDefault(); setBusy(true); setErr("");
     try { onUser(await authenticate(mode, email, pw)); } catch (x) { setErr(x.message); } finally { setBusy(false); }
   };
   return (
-    <form className="auth card" onSubmit={submit}>
-      <h1>CSE Stock Analyzer</h1>
-      <p className="mut sm">{mode === "login" ? "Sign in to view company analysis." : "Create a free account. Passwords need 8+ characters."}</p>
-      <input type="email" placeholder="Email" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="email" />
-      <input type="password" placeholder="Password" value={pw} onChange={(e) => setPw(e.target.value)} required minLength={8} autoComplete={mode === "login" ? "current-password" : "new-password"} />
-      {err && <div className="err">{err}</div>}
-      <button className="btn" disabled={busy}>{mode === "login" ? "Sign in" : "Create account"}</button>{" "}
-      <button type="button" className="btn ghost" onClick={() => { setMode(mode === "login" ? "register" : "login"); setErr(""); }}>
-        {mode === "login" ? "Create account" : "I have an account"}</button>
-    </form>
+    <div className="flex min-h-svh items-center justify-center bg-muted/40 p-6">
+      <Card className="w-full max-w-sm">
+        <CardHeader>
+          <div className="mb-2 flex items-center gap-2 font-semibold"><ChartCandlestick className="size-5 text-up" />CSE Stock Analyzer</div>
+          <CardTitle className="text-xl">{mode === "login" ? "Sign in" : "Create an account"}</CardTitle>
+          <CardDescription>{mode === "login" ? "Sign in to view company analysis." : "Create a free account. Passwords need 8+ characters."}</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <form onSubmit={submit}>
+            <FieldGroup>
+              <Field>
+                <FieldLabel htmlFor="email">Email</FieldLabel>
+                <Input id="email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="email" />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="pw">Password</FieldLabel>
+                <Input id="pw" type="password" value={pw} onChange={(e) => setPw(e.target.value)} required minLength={8}
+                  autoComplete={mode === "login" ? "current-password" : "new-password"} />
+              </Field>
+              {err && <Notice error>{err}</Notice>}
+              <Field>
+                <Button type="submit" disabled={busy}>{mode === "login" ? "Sign in" : "Create account"}</Button>
+                <FieldDescription className="text-center">
+                  {mode === "login" ? "No account yet? " : "Already registered? "}
+                  <Button type="button" variant="link" className="h-auto p-0" onClick={() => { setMode(mode === "login" ? "register" : "login"); setErr(""); }}>
+                    {mode === "login" ? "Create one" : "Sign in"}</Button>
+                </FieldDescription>
+              </Field>
+            </FieldGroup>
+          </form>
+        </CardContent>
+      </Card>
+    </div>
   );
 }
+
+function ThemeButton() {
+  const [dark, setDark] = useState(() => applyTheme(storedTheme()));
+  const flip = () => setDark(setTheme(dark ? "light" : "dark"));
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button variant="ghost" size="icon" onClick={flip} aria-label="Switch light or dark theme">{dark ? <Sun /> : <Moon />}</Button>
+      </TooltipTrigger>
+      <TooltipContent>{dark ? "Light theme" : "Dark theme"}</TooltipContent>
+    </Tooltip>
+  );
+}
+
+function CompanyList({ list, cur, onPick, onlyWl, query }) {
+  return (
+    <ScrollArea className="min-h-0 flex-1 rounded-lg border">
+      <div className="flex flex-col p-1">
+        {list.map((c) => (
+          <Button key={c.symbol} variant="ghost" onClick={() => onPick(c.symbol)}
+            className={cn("grid h-auto w-full grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-0.5 px-2.5 py-2 text-left font-normal",
+              cur?.symbol === c.symbol && "bg-muted")}>
+            <span className="truncate font-medium">{c.name}</span>
+            <span className="text-right font-medium tabular-nums">{c.price == null ? "—" : f2(c.price)}</span>
+            <span className="truncate text-xs text-muted-foreground">{c.symbol.split(".")[0]} · {c.sector}</span>
+            <span className={cn("text-right text-xs tabular-nums", tone(c.change_pct))}>{c.change_pct == null ? "" : sg(c.change_pct)}</span>
+          </Button>
+        ))}
+        {!list.length && <div className="p-3 text-sm text-muted-foreground">{onlyWl ? "No starred companies here yet." : `No company matches “${query}”.`}</div>}
+      </div>
+    </ScrollArea>
+  );
+}
+
+const TABS = ["Snapshot", "Technicals", "Forecasts", "Compare", "Info"];
 
 function Dashboard({ user, onLogout }) {
   const [cos, setCos] = useState([]), [sec, setSec] = useState("All"), [q, setQ] = useState(""), [onlyWl, setOnlyWl] = useState(false);
@@ -59,59 +134,98 @@ function Dashboard({ user, onLogout }) {
   };
   const choose = (s) => { setSym(s); setTab("Snapshot"); };
   return (
-    <div className="app">
-      <header className="top">
-        <div className="brand">CSE <b>Stock Analyzer</b></div>
-        <div className="sp" />
-        <div className="note">{cos.length} listed companies</div>
-        <div className="note">{user.email} ({user.plan}) <button className="btn ghost" onClick={onLogout}>Sign out</button></div>
+    <div className="flex min-h-svh flex-col">
+      <header className="sticky top-0 z-30 flex h-14 items-center gap-3 border-b bg-background/95 px-4 backdrop-blur lg:px-6">
+        <div className="flex items-center gap-2 font-semibold whitespace-nowrap"><ChartCandlestick className="size-5 text-up" />CSE <span className="text-up">Stock Analyzer</span></div>
+        <div className="flex-1" />
+        <span className="hidden text-xs text-muted-foreground md:inline">{cos.length} listed companies</span>
+        <Separator orientation="vertical" className="hidden h-6 md:block" />
+        <span className="hidden max-w-52 truncate text-xs text-muted-foreground sm:inline">{user.email}</span>
+        <Badge variant="secondary" className="capitalize">{user.plan}</Badge>
+        <ThemeButton />
+        <Button variant="outline" size="sm" onClick={onLogout} aria-label="Sign out"><LogOut /><span className="hidden sm:inline">Sign out</span></Button>
       </header>
-      <div className="shell">
-        <aside className="side">
-          <input type="search" placeholder="Search company or symbol" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search companies" />
-          <select value={sec} onChange={(e) => setSec(e.target.value)} aria-label="Sector">
-            <option value="All">All sectors ({cos.length})</option>
-            {sectors.map((x) => <option key={x} value={x}>{x} ({cos.filter((c) => c.sector === x).length})</option>)}
-          </select>
-          <div className="cnt"><span>{list.length} companies</span>
-            <label><input type="checkbox" checked={onlyWl} onChange={(e) => setOnlyWl(e.target.checked)} /> Watchlist ({wl.length})</label></div>
-          <ul className="clist">
-            {list.map((c) => (
-              <li key={c.symbol}><button className={cur?.symbol === c.symbol ? "on" : ""} onClick={() => choose(c.symbol)}>
-                <span className="nm">{c.name}</span><span className="pr">{c.price == null ? "—" : f2(c.price)}</span>
-                <span className="sy">{c.symbol.split(".")[0]} · {c.sector}</span>
-                <span className={"ch " + ((c.change_pct || 0) >= 0 ? "up" : "dn")}>{c.change_pct == null ? "" : sg(c.change_pct)}</span></button></li>))}
-            {!list.length && <li className="none sm mut">{onlyWl ? "No starred companies here yet." : `No company matches “${q}”.`}</li>}
-          </ul>
+
+      <div className="grid flex-1 lg:grid-cols-[320px_minmax(0,1fr)]">
+        <aside className="flex max-h-[46svh] flex-col gap-3 border-b bg-sidebar p-4 lg:sticky lg:top-14 lg:h-[calc(100svh-3.5rem)] lg:max-h-none lg:border-r lg:border-b-0">
+          <InputGroup>
+            <InputGroupAddon><Search /></InputGroupAddon>
+            <InputGroupInput type="search" placeholder="Search company or symbol" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search companies" />
+          </InputGroup>
+          <Select value={sec} onValueChange={setSec}>
+            <SelectTrigger className="w-full" aria-label="Sector"><SelectValue /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="All">All sectors ({cos.length})</SelectItem>
+              {sectors.map((x) => <SelectItem key={x} value={x}>{x} ({cos.filter((c) => c.sector === x).length})</SelectItem>)}
+            </SelectContent>
+          </Select>
+          <div className="flex items-center justify-between text-xs text-muted-foreground">
+            <span>{list.length} companies</span>
+            <Toggle size="sm" variant="outline" pressed={onlyWl} onPressedChange={setOnlyWl} aria-label="Show watchlist only">
+              <Star className={cn(onlyWl && "fill-current")} />Watchlist ({wl.length})</Toggle>
+          </div>
+          <CompanyList list={list} cur={cur} onPick={choose} onlyWl={onlyWl} query={q} />
         </aside>
-        <main className="main">
-          {!cur ? <div className="mut">Loading companies…</div> : <>
-            <div className="phd">
-              <div><div className="sm mut">{cur.sector} · {cur.symbol}{d?.stock_id ? ` · ID ${d.stock_id}` : ""}</div>
-                <h2>{cur.name}</h2></div>
-              {dl && <div className="pp"><div className="px0"><span key={dl.last} className={"px " + (flash ? "flash-" + flash : "")}>Rs. {f2(dl.last)}</span>
-                <button className="star" title="Watchlist" onClick={toggle}>{starred ? "★" : "☆"}</button></div>
-                <Delta chg={dl.chg} chgP={dl.chgP} />
-                <div className="sm mut">Prev close {f2(dl.prev)}{dl.dayHi ? ` · Day ${f2(dl.dayLo)} – ${f2(dl.dayHi)}` : ""}</div></div>}
+
+        <main className="flex min-w-0 flex-col gap-4 p-4 lg:p-6">
+          {!cur ? <Loading label="Loading companies…" /> : <>
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="flex min-w-0 flex-col gap-1.5">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                  <Badge variant="outline">{cur.sector}</Badge><span>{cur.symbol}</span>{d?.stock_id ? <span>· ID {d.stock_id}</span> : null}
+                </div>
+                <h1 className="text-2xl font-semibold tracking-tight">{cur.name}</h1>
+              </div>
+              {dl && (
+                <div className="flex flex-col items-end gap-1">
+                  <div className="flex items-center gap-1">
+                    <span key={dl.last} className={cn("animate-in fade-in-0 text-3xl font-semibold tabular-nums duration-700", flash === "up" && "text-up", flash === "dn" && "text-down")}>
+                      Rs. {f2(dl.last)}</span>
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <Button variant="ghost" size="icon" onClick={toggle} aria-label={starred ? "Remove from watchlist" : "Add to watchlist"}>
+                          <Star className={cn(starred && "fill-warn text-warn")} /></Button>
+                      </TooltipTrigger>
+                      <TooltipContent>{starred ? "Remove from watchlist" : "Add to watchlist"}</TooltipContent>
+                    </Tooltip>
+                  </div>
+                  <Delta chg={dl.chg} chgP={dl.chgP} />
+                  <span className="text-xs text-muted-foreground tabular-nums">Prev close {f2(dl.prev)}{dl.dayHi ? ` · Day ${f2(dl.dayLo)} – ${f2(dl.dayHi)}` : ""}</span>
+                </div>
+              )}
             </div>
-            {dl && <div className="stats">
-              <div><div className="k">Market cap</div><div className="v">{dl.mcap == null ? "—" : `Rs. ${big(dl.mcap)}`}</div></div>
-              <div><div className="k">P/E</div><div className="v">{dl.pe == null ? "—" : f2(dl.pe)}</div></div>
-              <div><div className="k">52-week range</div><div className="v">{dl.hi52 == null ? "—" : `${f2(dl.lo52)} – ${f2(dl.hi52)}`}</div></div>
-              <div><div className="k">Volume</div><div className="v">{dl.vol == null ? "—" : dl.vol.toLocaleString()}</div></div>
-              <div><div className="k">Est. dividend yield</div><div className="v">{dl.div == null ? "—" : f2(dl.div) + "%"}</div></div>
-            </div>}
-            {err && <div className="warn">{err}</div>}
+            {dl && (
+              <Card size="sm">
+                <CardContent className="grid grid-cols-2 gap-4 sm:grid-cols-3 xl:grid-cols-5">
+                  <Stat label="Market cap" value={dl.mcap == null ? "—" : `Rs. ${big(dl.mcap)}`} />
+                  <Stat label="P/E" value={dl.pe == null ? "—" : f2(dl.pe)} />
+                  <Stat label="52-week range" value={dl.hi52 == null ? "—" : `${f2(dl.lo52)} – ${f2(dl.hi52)}`} />
+                  <Stat label="Volume" value={dl.vol == null ? "—" : dl.vol.toLocaleString()} />
+                  <Stat label="Est. dividend yield" value={dl.div == null ? "—" : f2(dl.div) + "%"} />
+                </CardContent>
+              </Card>
+            )}
+            {err && <Notice error>{err}</Notice>}
             {d && <LiveStrip live={live} err={liveErr} />}
-            {d && <div className="sm mut" style={{ marginBottom: 8 }}>Source: CSE public website (unofficial feed, may be delayed). Price history: {d.bars} sessions{d.history ? "" : " (Technicals and Forecasts need 200)"}.</div>}
-            <div className="tabs">{["Snapshot", "Technicals", "Forecasts", "Info"].map((t) =>
-              <button key={t} className={"tab" + (tab === t ? " on" : "")} onClick={() => setTab(t)}>{t}</button>)}</div>
-            {!d ? <div className="mut">Loading analysis…</div> : <>
-              <Boundary label={tab} reset={tab + cur.symbol}>
-                {tab === "Snapshot" && <Snapshot d={dl} />}{tab === "Technicals" && <Technicals d={dl} />}
-                {tab === "Forecasts" && <Forecast d={dl} />}{tab === "Info" && <Info d={dl} />}</Boundary></>}
+            {d && <p className="text-xs text-muted-foreground">Source: CSE public website (unofficial feed, may be delayed). Price history: {d.bars} sessions{d.history ? "" : " (Technicals and Forecasts need 200)"}.</p>}
+            <Tabs value={tab} onValueChange={setTab} className="gap-4">
+              <TabsList className="max-w-full justify-start">
+                {TABS.map((t) => <TabsTrigger key={t} value={t} className="px-4">{t}</TabsTrigger>)}
+              </TabsList>
+              {!d ? <Loading label="Loading analysis…" /> : TABS.map((t) => (
+                <TabsContent key={t} value={t} className="flex flex-col gap-4">
+                  <Boundary label={t} reset={t + cur.symbol}>
+                    {t === "Snapshot" && <Snapshot d={dl} />}
+                    {t === "Technicals" && <Technicals d={dl} />}
+                    {t === "Forecasts" && <Forecast d={dl} />}
+                    {t === "Compare" && <Compare base={cur.symbol} cos={cos} onOpen={choose} />}
+                    {t === "Info" && <Info d={dl} />}
+                  </Boundary>
+                </TabsContent>
+              ))}
+            </Tabs>
           </>}
-          <div className="sm mut" style={{ marginTop: 16 }}>Analytics for education only. Not investment advice.</div>
+          <p className="mt-2 text-xs text-muted-foreground">Analytics for education only. Not investment advice.</p>
         </main>
       </div>
     </div>

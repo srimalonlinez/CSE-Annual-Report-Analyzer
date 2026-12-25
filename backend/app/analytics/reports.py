@@ -123,6 +123,25 @@ def check_period(p):
     return issues
 
 
+def normalize_period(p):
+    """Sign and sanity rules for one period of statements, in place. Idempotent, so it is applied both when a report
+    is parsed and when stored statements are read (fixing periods stored by older parser versions and manual imports).
+    - Costs are stored as positive numbers (README format; the UI negates them). Reports print them in brackets,
+      which read as negative.
+    - Tax can be a credit, so its sign comes from PBT - net income when that matches the figure read.
+    - Borrowings can never exceed total liabilities: a larger sum means lines were double-counted, so it is dropped."""
+    for f in ("cogs", "finance_cost", "depreciation", "opex"):
+        if p.get(f) is not None:
+            p[f] = abs(p[f])
+    if p.get("tax") is not None:
+        pbt, ni = p.get("pbt"), p.get("net_income")
+        implied = pbt - ni if pbt is not None and ni is not None else None
+        p["tax"] = implied if implied is not None and abs(abs(implied) - abs(p["tax"])) <= .01 * max(abs(pbt), 1) else abs(p["tax"])
+    if p.get("debt") and p.get("total_liabilities") and p["debt"] > p["total_liabilities"] * 1.001:
+        p["debt"] = None
+    return p
+
+
 def parse_statements(text):
     """Report text -> {'period': {...}, 'kind': 'annual'|'quarterly', 'issues': [...]} or None when no period is found."""
     end, kind = detect_period(text)
@@ -155,6 +174,7 @@ def parse_statements(text):
         p["cfi"] = -p["capex"]
     if p.get("total_liabilities") is None and p.get("total_assets") and p.get("equity"):
         p["total_liabilities"] = p["total_assets"] - p["equity"] - (p.get("minority_interest") or 0)
+    normalize_period(p)
     y = int(end[:4])
     p["label"] = f"FY{y % 100:02d}" if kind == "annual" else date.fromisoformat(end).strftime("%b %Y")
     return {"period": p, "kind": kind, "issues": check_period(p)}

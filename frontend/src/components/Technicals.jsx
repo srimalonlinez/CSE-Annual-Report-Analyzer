@@ -1,174 +1,192 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useState } from "react";
+import { Activity, CircleCheck, CircleX, TrendingUp } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Card, CardContent } from "@/components/ui/card";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { cn } from "@/lib/utils";
 import { api } from "../api";
-import { f2, big, pc, nx } from "../util";
-import { Card, KV, Table, Tile } from "./charts";
-import Speedo from "./Gauge";
+import { big, f2, nx, pc } from "../util";
+import { Bars, DOWN, Gauge, PALETTE, UP, WARN } from "./chartkit";
+import { Details, Eyebrow, KV, LoadingCards, Meter, Notice, Placeholder, Section, Segmented, StatCard } from "./kit";
 
-const RC = { "STRONG BUY": "#4ade80", BUY: "#4ade80", NEUTRAL: "#f5a524", SELL: "#f97316", "STRONG SELL": "#e5484d" };
+const RC = { "STRONG BUY": UP, BUY: UP, NEUTRAL: WARN, SELL: DOWN, "STRONG SELL": DOWN };
+const RT = { "STRONG BUY": "text-up", BUY: "text-up", NEUTRAL: "text-warn", SELL: "text-down", "STRONG SELL": "text-down" };
 const title = (s) => s.charAt(0) + s.slice(1).toLowerCase().replace(/ (\w)/, (m, c) => " " + c.toUpperCase());
-const counts = (t) => `${t.buy} Buy • ${t.neu} Neutral • ${t.sell} Sell`;
-const sigText = (s) => (s > 0 ? "Buy" : s < 0 ? "Sell" : "Neutral");
+const counts = (t) => `${t.buy} Buy · ${t.neu} Neutral · ${t.sell} Sell`;
+const score = (s) => (s + 1) * 50;
+const sigTone = (s) => (s > 0 ? "text-up" : s < 0 ? "text-down" : "text-warn");
+const badgeTone = { up: "border-up/40 bg-up/10 text-up", down: "border-down/40 bg-down/10 text-down", warn: "border-warn/40 bg-warn/10 text-warn" };
 
-const Verdict = ({ label, t, name, size, extra }) => (
-  <div className="verdict">
-    <Speedo score={t.score} color={RC[t.rating]} size={size} />
-    <div className="rk">{name}</div><div className="rt" style={{ color: RC[t.rating] }}>{label}</div>
-    <div>{counts(t)}</div>{extra}
-    <span className="pillc">Confidence: {t.confidence.toFixed(1)}%</span>
-  </div>
-);
+function Verdict({ name, t, height = 170, extra }) {
+  return (
+    <div className="flex flex-col items-center gap-1 text-center">
+      <Eyebrow>{name}</Eyebrow>
+      <Gauge value={score(t.score)} color={RC[t.rating]} label={title(t.rating)} sub={counts(t)} height={height} />
+      {extra}
+      <Badge variant="outline" className="mt-1">Confidence {t.confidence.toFixed(1)}%</Badge>
+    </div>
+  );
+}
 
-const Pill = ({ children, color }) => <span className="pillx" style={{ color, borderColor: color }}>{children}</span>;
-const SigTable = ({ sigs }) => (
-  <details style={{ marginTop: 12 }}><summary className="mut sm" style={{ cursor: "pointer" }}>Signal details ({sigs.length})</summary>
-    <Table head={["Value", "Signal"]} rows={sigs.map((s) => [s.name, [s.value == null ? "—" : nx(s.value, 2), <b key="s" style={{ color: s.signal > 0 ? "var(--up)" : s.signal < 0 ? "var(--dn)" : "var(--wr)" }}>{sigText(s.signal)}</b>]])} /></details>
-);
+function SignalTable({ sigs }) {
+  return (
+    <Details label={`Signal details (${sigs.length})`} className="mt-4">
+      <Table>
+        <TableHeader><TableRow><TableHead>Indicator</TableHead><TableHead className="text-right">Value</TableHead><TableHead className="text-right">Signal</TableHead></TableRow></TableHeader>
+        <TableBody>{sigs.map((s) => (
+          <TableRow key={s.name}><TableCell>{s.name}</TableCell><TableCell className="text-right tabular-nums">{s.value == null ? "—" : nx(s.value, 2)}</TableCell>
+            <TableCell className={cn("text-right font-medium", sigTone(s.signal))}>{s.signal > 0 ? "Buy" : s.signal < 0 ? "Sell" : "Neutral"}</TableCell></TableRow>))}
+        </TableBody>
+      </Table>
+    </Details>
+  );
+}
 
 function Overview({ t }) {
   const o = t.overall, cr = t.cross, vt = t.volume_trend, rs = t.rsi, val = t.valuation;
-  const vc = { UNDERVALUED: "var(--up)", OVERVALUED: "var(--dn)", "FAIRLY VALUED": "var(--wr)" }[val.tag] || "var(--mut)";
+  const vtone = { UNDERVALUED: "up", OVERVALUED: "down", "FAIRLY VALUED": "warn" }[val.tag];
+  const death = cr.state === "death";
   return (
-    <div className="dgrid3 ov3">
-      <div className="dcol">
-      <Card title="" span>
-        <Verdict name="SENTIMENT RATING" label={o.rating} t={o} size={290}
-          extra={<div className="sm mut">{Math.round(o.pct.buy)}% Buy • {Math.round(o.pct.neu)}% Neutral • {Math.round(o.pct.sell)}% Sell • {o.total} signals</div>} />
-        <div className="split2">
-          <div className="mini"><div className="rk">MA RATING</div><Speedo score={t.ma.score} color={RC[t.ma.rating]} size={130} />
-            <b style={{ color: RC[t.ma.rating] }}>{title(t.ma.rating)}</b><div className="sm mut">{t.ma.buy} Buy • {t.ma.neu} Neu • {t.ma.sell} Sell</div></div>
-          <div className="mini"><div className="rk">OSCILLATOR</div><Speedo score={t.osc.score} color={RC[t.osc.rating]} size={130} />
-            <b style={{ color: RC[t.osc.rating] }}>{title(t.osc.rating)}</b><div className="sm mut">{t.osc.buy} Buy • {t.osc.neu} Neu • {t.osc.sell} Sell</div></div>
+    <div className="grid gap-4 lg:grid-cols-2 xl:grid-cols-3">
+      <Section className="lg:col-span-2 xl:col-span-1">
+        <Verdict name="Sentiment rating" t={o} height={190}
+          extra={<p className="text-xs text-muted-foreground">{Math.round(o.pct.buy)}% Buy · {Math.round(o.pct.neu)}% Neutral · {Math.round(o.pct.sell)}% Sell · {o.total} signals</p>} />
+        <div className="mt-4 grid grid-cols-2 gap-3 border-t pt-4">
+          {[["MA rating", t.ma], ["Oscillators", t.osc]].map(([n, x]) => (
+            <div key={n} className="flex flex-col items-center gap-1 text-center">
+              <Eyebrow>{n}</Eyebrow>
+              <Gauge value={score(x.score)} color={RC[x.rating]} label={title(x.rating)} height={100} />
+              <span className="text-xs text-muted-foreground">{x.buy} Buy · {x.neu} Neu · {x.sell} Sell</span>
+            </div>
+          ))}
         </div>
-      </Card>
+      </Section>
+      <div className="flex flex-col gap-4">
+        <Section title="Valuation & analysis" action={
+          <Tooltip><TooltipTrigger asChild><Badge variant="outline" className={cn(badgeTone[vtone])}>{val.tag}</Badge></TooltipTrigger>
+            <TooltipContent className="max-w-64">{val.detail}</TooltipContent></Tooltip>}>
+          <p className="text-sm text-muted-foreground">{val.detail}</p>
+        </Section>
+        <Section title="Moving-average signals" action={cr.state && (death ? <CircleX className="size-5 text-down" /> : <CircleCheck className="size-5 text-up" />)}>
+          {cr.state ? <div className="flex flex-col gap-1">
+            <span className={cn("text-xl font-semibold", death ? "text-down" : "text-up")}>{death ? "Death cross" : "Golden cross"}</span>
+            <span className="text-sm text-muted-foreground">50-day SMA {death ? "below" : "above"} 200-day SMA · <span className={death ? "text-down" : "text-up"}>{death ? "bearish" : "bullish"} trend</span></span>
+            {cr.event_days_ago != null && <span className="text-sm text-warn">New crossover {cr.event_days_ago === 0 ? "today" : `${cr.event_days_ago} session(s) ago`}</span>}
+          </div> : <Placeholder title={`Needs 200 sessions of history (${t.bars} stored).`} />}
+        </Section>
+        <Section title="Volume activity" action={<Activity className="size-5 text-muted-foreground" />}>
+          <div className="text-2xl font-semibold tabular-nums">{t.volume_surge_pct == null ? "—" : pc(t.volume_surge_pct, 1)}</div>
+          <p className="text-sm text-muted-foreground">Turnover surge ratio</p>
+        </Section>
       </div>
-      <div className="dcol">
-      <Card title="" span>
-        <div className="row" style={{ alignItems: "center" }}><span className="rk" style={{ margin: 0 }}>VALUATION & ANALYSIS</span><span title={val.detail}><Pill color={vc}>{val.tag}</Pill></span></div>
-        {val.tag === "N/A" && <div className="sm mut" style={{ marginTop: 8 }}>{val.detail}</div>}
-      </Card>
-      <Card title="">
-        <div className="row"><span className="rk" style={{ margin: 0 }}>MA SIGNALS</span>
-          <span className="ico" style={{ background: cr.state === "death" ? "rgba(229,72,77,.18)" : "rgba(74,222,128,.15)", color: cr.state === "death" ? "var(--dn)" : "var(--up)" }}>{cr.state === "death" ? "✖" : "✔"}</span></div>
-        {cr.state ? <>
-          <div className="rt" style={{ fontSize: 22, textAlign: "left", color: cr.state === "death" ? "var(--dn)" : "var(--up)" }}>{cr.state === "death" ? "Death Cross" : "Golden Cross"}</div>
-          <div className="sm mut">50 SMA {cr.state === "death" ? "below" : "above"} 200 SMA • <span style={{ color: cr.state === "death" ? "var(--dn)" : "var(--up)" }}>{cr.state === "death" ? "Bearish" : "Bullish"} trend</span></div>
-          {cr.event_days_ago != null && <div className="sm wr" style={{ marginTop: 4 }}>New crossover {cr.event_days_ago === 0 ? "today" : `${cr.event_days_ago} session(s) ago`}</div>}</>
-          : <div className="sm mut" style={{ marginTop: 10 }}>Needs 200 sessions of history ({t.bars} stored).</div>}
-      </Card>
-      <Card title="">
-        <div className="row"><span className="rk" style={{ margin: 0 }}>VOLUME ACTIVITY</span><span className="ico" style={{ background: "rgba(34,181,155,.16)", color: "var(--up)" }}>↗</span></div>
-        <div className="tv" style={{ marginTop: 14 }}>{t.volume_surge_pct == null ? "—" : pc(t.volume_surge_pct, 1)}</div>
-        <div className="sm mut">Turnover surge ratio</div>
-      </Card>
-      </div>
-      <div className="dcol">
-      <Card title="" span>
-        <div className="row" style={{ alignItems: "center" }}><span className="rk" style={{ margin: 0 }}>6M VOLUME TREND</span>
-          {vt && vt.pct != null && <Pill color={vt.pct < 0 ? "var(--dn)" : "var(--up)"}>{vt.pct < 0 ? "▼ DOWNWARD" : "▲ UPWARD"} ({vt.pct.toFixed(1)}%)</Pill>}</div>
-        {vt ? <>
-          <div className="row" style={{ marginTop: 10 }}><div><div className="k">CURRENT 6M VOLUME</div><div className="tv">{big(vt.current)}</div></div>
-            <div style={{ textAlign: "right" }}><div className="k">PREVIOUS 6M VOLUME</div><div className="tv" style={{ color: "var(--mut)" }}>{big(vt.previous)}</div></div></div>
-          <div className="trk2" style={{ height: 8, marginTop: 10 }}><i style={{ width: Math.min(100, (vt.current / vt.previous) * 100) + "%", background: vt.pct < 0 ? "var(--dn)" : "var(--up)" }} /></div></>
-          : <div className="sm mut" style={{ marginTop: 10 }}>Needs 252 sessions of history ({t.bars} stored).</div>}
-      </Card>
-      <Card title="" span>
-        <div className="row" style={{ alignItems: "center" }}><span className="rk" style={{ margin: 0 }}>RELATIVE STRENGTH INDEX</span>
-          {rs.status && <Pill color={rs.status === "OVERSOLD" ? "var(--up)" : rs.status === "OVERBOUGHT" ? "var(--dn)" : "var(--wr)"}>{rs.status}</Pill>}</div>
-        <div style={{ margin: "8px 0 12px" }}><span className="tv">{rs.value == null ? "—" : rs.value.toFixed(1)}</span> <span className="mut">RSI ({rs.period})</span></div>
-        <div className="rsi"><i style={{ width: (rs.value || 0) + "%" }} /><b style={{ left: "30%" }} /><b style={{ left: "70%" }} /></div>
-        <div className="row sm mut" style={{ marginTop: 6 }}><span>OVERSOLD 30</span><span>NEUTRAL</span><span>OVERBOUGHT 70</span></div>
-      </Card>
+      <div className="flex flex-col gap-4">
+        <Section title="6-month volume trend" action={vt?.pct != null && (
+          <Badge variant="outline" className={cn(badgeTone[vt.pct < 0 ? "down" : "up"])}>{vt.pct < 0 ? "Downward" : "Upward"} {vt.pct.toFixed(1)}%</Badge>)}>
+          {vt ? <Bars rows={[{ name: "Previous 6M", value: vt.previous }, { name: "Current 6M", value: vt.current }]} fmt={(v) => big(v, 1)} label="Shares traded"
+            color={(r) => (r.name === "Current 6M" ? (vt.pct < 0 ? DOWN : UP) : "var(--muted-foreground)")} height={180} />
+            : <Placeholder title={`Needs 252 sessions of history (${t.bars} stored).`} />}
+        </Section>
+        <Section title="Relative strength index" action={rs.status && (
+          <Badge variant="outline" className={cn(badgeTone[rs.status === "OVERSOLD" ? "up" : rs.status === "OVERBOUGHT" ? "down" : "warn"])}>{title(rs.status)}</Badge>)}>
+          <div className="mb-3 flex items-baseline gap-2"><span className="text-2xl font-semibold tabular-nums">{rs.value == null ? "—" : rs.value.toFixed(1)}</span>
+            <span className="text-sm text-muted-foreground">RSI ({rs.period})</span></div>
+          <Meter value={rs.value} tone={rs.value < 30 ? "up" : rs.value > 70 ? "down" : "warn"} />
+          <div className="mt-2 flex justify-between text-xs text-muted-foreground"><span>Oversold &lt; 30</span><span>Neutral</span><span>Overbought &gt; 70</span></div>
+        </Section>
       </div>
     </div>
   );
 }
 
 function Averages({ t }) {
-  const b = t.bollinger, w = t.windows, col = ["#a3e635", "#ffa524", "#ff4d4d"];
-  const items = [["PRICE", t.price, "#fff", true], ...w.map((p, i) => [`SMA${p}`, t.sma[p], col[i]])].filter((x) => x[1] != null);
-  items.sort((a, b2) => a[1] - b2[1]);
-  const lo = items[0][1], hi = items[items.length - 1][1], GAP = 17;
-  const xs = items.map((x) => (hi > lo ? 7 + ((x[1] - lo) / (hi - lo)) * 86 : 50));
-  for (let i = 1; i < xs.length; i++) xs[i] = Math.max(xs[i], xs[i - 1] + GAP);   // keep labels apart on one row
-  for (let i = xs.length - 1; i >= 0; i--) xs[i] = Math.min(xs[i], 93 - (xs.length - 1 - i) * GAP);
-  const ma = t.ma;
+  const b = t.bollinger, w = t.windows, ma = t.ma;
+  const rows = [{ name: "Price", value: t.price }, ...w.map((p) => ({ name: `SMA ${p}`, value: t.sma[p] }))].filter((x) => x.value != null).sort((a, c) => c.value - a.value);
+  const lo = Math.min(...rows.map((r) => r.value)), hi = Math.max(...rows.map((r) => r.value)), pad = (hi - lo) * 0.35 || 1;
   return (
-    <div className="cards">
-      <Card title="" span><Verdict name="MOVING AVERAGES RATING" label={ma.rating} t={ma} size={260} /></Card>
-      <Card title="">
-        <div className="row" style={{ alignItems: "center" }}><span className="rk" style={{ margin: 0 }}>BOLLINGER BANDS CHANNEL</span>{b && <span className="pillg">{Math.round(b.pos_pct)}% Range</span>}</div>
-        <div style={{ fontWeight: 600, margin: "8px 0 14px" }}>Price Position in Band</div>
-        {b ? <>
-          <div className="bbt"><b style={{ left: "50%" }} /><i style={{ left: Math.max(2, Math.min(98, b.pos_pct)) + "%" }} /></div>
-          <div className="row sm" style={{ marginTop: 10 }}>
-            <div><div className="k">LOWER BAND</div><b className="up">Rs. {f2(b.lower)}</b></div>
-            <div style={{ textAlign: "center" }}><div className="k">BASIS LINE</div><b>Rs. {f2(b.basis)}</b></div>
-            <div style={{ textAlign: "right" }}><div className="k">UPPER BAND</div><b className="dn">Rs. {f2(b.upper)}</b></div></div>
-          <div className="sm mut" style={{ marginTop: 6 }}>Bollinger ({b.period}, 2σ)</div></> : <div className="sm mut">Needs more price history.</div>}
-      </Card>
-      <Card title="">
-        <div className="rk">MOVING AVERAGES ALIGNMENT</div>
-        <div className="align">
-          <div className="axis" />
-          {items.map(([n, v, c, p], i) => (
-            <div key={n} className="al" style={{ left: xs[i] + "%" }}>
-              <span className="av" style={{ color: c === "#fff" ? "var(--tx)" : c }}>{nx(v, 1)}</span>
-              <i style={{ background: p ? "var(--tx)" : c, borderColor: p ? "var(--ac)" : "transparent", width: p ? 24 : 20, height: p ? 24 : 20 }} />
-              <span className="an">{n}</span></div>))}
+    <div className="grid gap-4 lg:grid-cols-2">
+      <Section className="lg:col-span-2"><Verdict name="Moving averages rating" t={ma} /></Section>
+      <Section title="Bollinger bands channel" description={b ? `Bollinger (${b.period}, 2σ) · price position in the band` : "Price position in the band"}
+        action={b && <Badge variant="secondary">{Math.round(b.pos_pct)}% of range</Badge>}>
+        {b ? <div className="flex flex-col gap-3">
+          <Meter value={b.pos_pct} tone="chart1" className="h-2.5" />
+          <div>
+            <KV k="Upper band" v={`Rs. ${f2(b.upper)}`} tone="text-down" />
+            <KV k="Basis line" v={`Rs. ${f2(b.basis)}`} />
+            <KV k="Lower band" v={`Rs. ${f2(b.lower)}`} tone="text-up" />
+          </div>
+        </div> : <Placeholder title="Needs more price history." />}
+      </Section>
+      <Section title="Moving averages alignment" description="Price against its moving averages, highest first">
+        <Bars rows={rows} vertical fmt={(v) => nx(v, 2)} label="Level" domain={[lo - pad, hi + pad]} height={56 + rows.length * 40}
+          color={(r, i) => (r.name === "Price" ? "var(--foreground)" : PALETTE[(i % 4) + 1])} />
+      </Section>
+      <Section className="lg:col-span-2">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          {w.map((p) => <StatCard key={p} label={`SMA ${p}`} value={t.sma[p] == null ? "—" : `Rs. ${f2(t.sma[p])}`} />)}
+          <StatCard label="VWAP" value={t.vwap == null ? "—" : `Rs. ${f2(t.vwap)}`} />
         </div>
-      </Card>
-      <Card title="" span>
-        <div className="grid2">
-          {w.map((p, i) => <Tile key={p} k={`SMA${p}`} v={<span style={{ color: i === 0 ? "#a3e635" : "inherit" }}>{t.sma[p] == null ? "—" : `Rs. ${f2(t.sma[p])}`}</span>} />)}
-          <Tile k="VWAP" v={<span style={{ color: "#4ea1ff" }}>{t.vwap == null ? "—" : `Rs. ${f2(t.vwap)}`}</span>} />
-        </div>
-        <SigTable sigs={ma.signals} />
-      </Card>
+        <SignalTable sigs={ma.signals} />
+      </Section>
     </div>
   );
 }
 
 function Oscillators({ t }) {
-  const o = t.osc, m = t.macd, q = t.quick, mx = Math.max(Math.abs(m.macd), Math.abs(m.signal), Math.abs(m.hist), 1e-9), hp = (m.hist / mx) * 40;
+  const o = t.osc, m = t.macd, q = t.quick;
   return (
-    <div className="cards">
-      <Card title="" span><Verdict name="OSCILLATORS RATING" label={o.rating} t={o} size={260} /></Card>
-      <Card title="" span>
-        <div className="row" style={{ alignItems: "center" }}><div><div className="rk" style={{ margin: 0 }}>MACD OSCILLATOR</div><div style={{ fontWeight: 600, marginTop: 6 }}>Trend Strength Gauge</div></div>
-          <Pill color={m.hist < 0 ? "var(--dn)" : "var(--up)"}>{m.status}</Pill></div>
-        <div className="cols3" style={{ marginTop: 12 }}>
-          <Tile k="MACD LINE" v={<span className={m.macd >= 0 ? "up" : "dn"}>{nx(m.macd, 3)}</span>} />
-          <Tile k="SIGNAL LINE" v={nx(m.signal, 3)} />
-          <Tile k="HISTOGRAM" v={<span className={m.hist >= 0 ? "up" : "dn"}>{nx(m.hist, 3)}</span>} /></div>
-        <div className="macdt"><b /><i style={{ left: hp < 0 ? 50 + hp + "%" : "50%", width: Math.abs(hp) + "%", background: m.hist < 0 ? "var(--dn)" : "var(--up)" }} /></div>
-      </Card>
-      <Card title="" span>
-        <div className="grid2">
-          <Tile k="ATR (VOLATILITY)" v={q.atr == null ? "—" : nx(q.atr)} /><Tile k="BETA (MARKET CORR)" v={q.beta == null ? "—" : nx(q.beta)} />
-          <Tile k="P/E RATIO" v={q.pe == null ? "N/A" : nx(q.pe)} /><Tile k="P/B RATIO" v={q.pb == null ? "N/A" : nx(q.pb)} />
-          <Tile k="EPS" v={q.eps == null ? "N/A" : nx(q.eps)} /><Tile k="DIV YIELD" v={q.div_yield == null ? "N/A" : <span className="up">{pc(q.div_yield, 2)}</span>} /></div>
-        <SigTable sigs={o.signals} />
-      </Card>
+    <div className="grid gap-4 lg:grid-cols-2">
+      <Section className="lg:col-span-2"><Verdict name="Oscillators rating" t={o} /></Section>
+      <Section title="MACD oscillator" description="Trend strength" action={<Badge variant="outline" className={cn(badgeTone[m.hist < 0 ? "down" : "up"])}>{m.status}</Badge>}>
+        <div className="mb-3 grid grid-cols-3 gap-3">
+          <StatCard label="MACD line" value={nx(m.macd, 3)} tone={m.macd >= 0 ? "text-up" : "text-down"} />
+          <StatCard label="Signal line" value={nx(m.signal, 3)} />
+          <StatCard label="Histogram" value={nx(m.hist, 3)} tone={m.hist >= 0 ? "text-up" : "text-down"} />
+        </div>
+        <Bars rows={[{ name: "MACD", value: m.macd }, { name: "Signal", value: m.signal }, { name: "Histogram", value: m.hist }]} fmt={(v) => nx(v, 3)} zero
+          label="Value" color={(r) => (r.value >= 0 ? UP : DOWN)} height={180} />
+      </Section>
+      <Section title="Quick statistics">
+        <div className="grid grid-cols-2 gap-3">
+          <StatCard label="ATR (volatility)" value={q.atr == null ? "—" : nx(q.atr)} /><StatCard label="Beta vs ASPI" value={q.beta == null ? "—" : nx(q.beta)} />
+          <StatCard label="P/E" value={q.pe == null ? "N/A" : nx(q.pe)} /><StatCard label="P/B" value={q.pb == null ? "N/A" : nx(q.pb)} />
+          <StatCard label="EPS" value={q.eps == null ? "N/A" : nx(q.eps)} /><StatCard label="Dividend yield" value={q.div_yield == null ? "N/A" : pc(q.div_yield, 2)} tone={q.div_yield == null ? "" : "text-up"} />
+        </div>
+        <SignalTable sigs={o.signals} />
+      </Section>
     </div>
   );
 }
 
 export default function Technicals({ d }) {
-  const [tf, setTf] = useState("1M"), [view, setView] = useState("Overview"), [t, setT] = useState(undefined), [err, setErr] = useState("");
+  const [tf, setTf] = useState("1M"), [t, setT] = useState(undefined), [err, setErr] = useState("");
   useEffect(() => {
     let live = true; setErr("");
     api(`/companies/${d.sym}/technicals?tf=${tf}`).then((r) => live && setT(r), (e) => live && setErr(e.message));
     return () => { live = false; };
   }, [d.sym, tf]);
   useEffect(() => { setT(undefined); }, [d.sym]);
-  return (<>
-    <Card title="Technical Analysis" sub="Momentum & trend indicators" right={<div className="tfp">{["Day", "1M", "6M", "1Y"].map((x) => <button key={x} className={x === tf ? "on" : ""} onClick={() => setTf(x)}>{x}</button>)}</div>}>
-      <div className="seg" style={{ maxWidth: "none", marginBottom: 0 }}>{["Overview", "Averages", "Oscillators"].map((s) => <button key={s} className={view === s ? "on" : ""} onClick={() => setView(s)}>{s}</button>)}</div>
-    </Card>
-    {err && <div className="warn">{err}</div>}
-    {t === undefined && !err ? <div className="mut">Calculating…</div> : t && t.enough === false ?
-      <div className="warn row" style={{ alignItems: "center" }}><span>Price history is still loading automatically ({t.bars} of {t.need} sessions needed for Technicals).</span></div> : t && <>
-      {view === "Overview" ? <Overview t={t} /> : view === "Averages" ? <Averages t={t} /> : <Oscillators t={t} />}</>}
-  </>);
+  return (
+    <Tabs defaultValue="overview" className="gap-4">
+      <Card size="sm">
+        <CardContent className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2"><TrendingUp className="size-5 text-muted-foreground" />
+            <div><div className="font-medium">Technical analysis</div><div className="text-xs text-muted-foreground">Momentum and trend indicators</div></div></div>
+          <div className="flex flex-wrap items-center gap-3">
+            <TabsList><TabsTrigger value="overview">Overview</TabsTrigger><TabsTrigger value="averages">Averages</TabsTrigger><TabsTrigger value="oscillators">Oscillators</TabsTrigger></TabsList>
+            <Segmented value={tf} onChange={setTf} options={["Day", "1M", "6M", "1Y"]} label="Timeframe" />
+          </div>
+        </CardContent>
+      </Card>
+      {err && <Notice error>{err}</Notice>}
+      {t === undefined && !err ? <LoadingCards n={3} /> : t && t.enough === false
+        ? <Notice>Price history is still loading automatically ({t.bars} of {t.need} sessions needed for Technicals).</Notice>
+        : t && <>
+          <TabsContent value="overview"><Overview t={t} /></TabsContent>
+          <TabsContent value="averages"><Averages t={t} /></TabsContent>
+          <TabsContent value="oscillators"><Oscillators t={t} /></TabsContent>
+        </>}
+    </Tabs>
+  );
 }
-export { Overview, Averages, Oscillators };

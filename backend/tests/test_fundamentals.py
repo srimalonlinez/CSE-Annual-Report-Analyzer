@@ -50,3 +50,21 @@ def test_ticks_keep_latest_day_only():
     day1, day2 = 1_700_000_000_000, 1_700_000_000_000 + 86_400_000
     t = normalize_ticks({"chartData": [{"t": day1, "p": 1}, {"t": day2, "p": 2}, {"t": day2 + 60000, "p": 3}]})
     assert [x["p"] for x in t] == [2.0, 3.0]
+
+
+def test_single_quarter_gives_no_full_year_ratios():
+    # One stored quarter is not a year: P/E, ROE and ROA must stay empty instead of being ~4x off.
+    f = fin()
+    one = SimpleNamespace(annual=[], quarterly=[f.quarterly[-1]], dividends=[])
+    v = build(one, 13.8, None, None, [])["valuation"]
+    assert v["pe"] is None and v["roe"] is None and v["roa"] is None and v["pb"] is not None
+    qs = [dict(q, eps=e) for q, e in zip(f.quarterly[-4:], (0.5, 0.6, 0.55, 0.63))]
+    v4 = build(SimpleNamespace(annual=[], quarterly=qs, dividends=[]), 13.8, None, None, [])["valuation"]
+    assert abs(v4["eps"] - 2.28) < 1e-9 and abs(v4["pe"] - 13.8 / 2.28) < 1e-9   # trailing four quarters
+
+
+def test_stored_negative_costs_do_not_trigger_false_data_checks():
+    f = fin()
+    q = dict(f.quarterly[-1]); q["tax"] = -abs(q["tax"]); q["cogs"] = -abs(q.get("cogs") or 1)
+    out = build(SimpleNamespace(annual=[], quarterly=[q], dividends=[]), 13.8, None, None, [])
+    assert not any("pre-tax profit minus tax" in c for c in out["checks"])

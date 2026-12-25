@@ -49,7 +49,8 @@ def test_parse_annual_statements():
     assert r["kind"] == "annual" and r["issues"] == [] and p["label"] == "FY26" and p["end"] == "2026-03-31"
     assert p["revenue"] == 5e9 and p["net_income"] == 3.6e8 and p["pbt"] == 4.5e8 and p["total_assets"] == 4e9
     assert p["equity"] == 1.7e9 and p["debt"] == 9e8 and p["cash"] == 1.8e8 and p["cfo"] == 5.2e8
-    assert p["capex"] == 2.1e8 and p["cff"] == -2.5e8 and p["eps"] == 0.77 and p["cogs"] == -3.6e9
+    assert p["capex"] == 2.1e8 and p["cff"] == -2.5e8 and p["eps"] == 0.77 and p["cogs"] == 3.6e9   # costs are stored positive (README format; the UI negates them)
+    assert p["tax"] == 9e7 and p["finance_cost"] == 1.2e8
 
 
 def test_bad_extraction_is_flagged():
@@ -202,3 +203,33 @@ def test_backlog_runs_follow_within_minutes():
     assert reports_due(now, now - timedelta(minutes=8), now - timedelta(minutes=8), 0.1, 0.1)
     assert not reports_due(now, now - timedelta(minutes=2), now - timedelta(minutes=2), 0.1, 0.1)
     assert not reports_due(now, now - timedelta(minutes=8), now - timedelta(minutes=8), 3, 3)
+
+
+def test_bracketed_costs_become_positive_and_tax_sign_reconciles():
+    text = """ABC PLC
+Interim Financial Statements for the three months ended 30 September 2026
+Rs.
+Revenue 1,000,000
+Cost of sales (600,000)
+Finance cost (20,000)
+Profit before tax 200,000
+Income tax expense (30,000)
+Profit for the period 170,000
+Total assets 5,000,000
+Total equity 3,000,000
+Total liabilities 2,000,000
+Interest bearing borrowings 2,500,000
+"""
+    p = parse_statements(text)["period"]
+    assert p["cogs"] == 600000 and p["finance_cost"] == 20000
+    assert p["tax"] == 30000 and p["pbt"] - p["tax"] == p["net_income"]
+    assert not p.get("debt")          # 2.5m borrowings > 2.0m total liabilities: not trusted
+
+
+def test_normalize_period_fixes_stored_periods_and_keeps_tax_credits():
+    from app.analytics.reports import normalize_period
+    old = {"cogs": -600.0, "pbt": 200.0, "tax": -30.0, "net_income": 170.0, "debt": 900.0, "total_liabilities": 500.0}
+    assert normalize_period(old) == {"cogs": 600.0, "pbt": 200.0, "tax": 30.0, "net_income": 170.0, "debt": None, "total_liabilities": 500.0}
+    credit = {"pbt": 100.0, "tax": 20.0, "net_income": 120.0}       # tax credit: PBT - net income = -20
+    assert normalize_period(credit)["tax"] == -20.0
+    assert normalize_period(normalize_period(dict(old))) == normalize_period(dict(old))   # idempotent
