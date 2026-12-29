@@ -282,7 +282,7 @@ function FinSide({ fin }) {
   );
 }
 
-export default function Snapshot({ d }) {
+export default function Snapshot({ d, sub = "snapshot" }) {
   const [fin, setFin] = useState(undefined);
   useEffect(() => { setFin(undefined); api(`/companies/${d.sym}/financials`).then(setFin, () => setFin({ available: false })); }, [d.sym]);
   /* While the server is reading this company's reports from the CSE, check again every few seconds. */
@@ -293,7 +293,7 @@ export default function Snapshot({ d }) {
     return () => clearTimeout(t);
   }, [loading, fin, d.sym]);
   return (
-    <Tabs defaultValue="snapshot" className="gap-4">
+    <Tabs defaultValue={sub} className="gap-4">
       <TabsList><TabsTrigger value="snapshot" className="px-4">Snapshot</TabsTrigger><TabsTrigger value="financials" className="px-4">Financials</TabsTrigger></TabsList>
       {fin && !fin.available && (loading
         ? <Alert><Spinner /><AlertDescription>Reading this company's latest reports from the CSE. This takes about a minute; the page fills in by itself.</AlertDescription></Alert>

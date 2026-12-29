@@ -20,7 +20,7 @@ const MAX = 5;
 const SIZES = { "Rs. 1M": 1e6, "Rs. 5M": 5e6, "Rs. 25M": 25e6 };
 const TONE = { good: "bg-up/12", bad: "bg-down/12" };
 
-function show(fmt, v) {
+export function show(fmt, v) {
   if (v == null || Number.isNaN(v)) return "—";
   switch (fmt) {
     case "rs": return "Rs. " + f2(v);

@@ -8,3 +8,5 @@ venv/
 *.pyc
 *.zip
 .netlify/
+backend/data/report_text/
+.vite/

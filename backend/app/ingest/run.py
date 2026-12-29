@@ -7,7 +7,8 @@
   probe-reports                    show raw CSE responses for reports, dividends and directors
   parse-pdf SRC [--symbol S --save]  read one report PDF (URL or file) and show what would be stored
   sync-reports [--symbols A,B] [--days N]|sync-directors|sync-dividends  fetch real data from the CSE now (the server also does this on a schedule)
-  import-financials FILE.json      load real statements (format in README)"""
+  import-financials FILE.json      load real statements (format in README)
+  backfill-shareholders [--days N] [--limit N] [--symbols A,B] [--annual]  read past quarterly reports' largest-shareholder tables"""
 import argparse
 import asyncio
 import json
@@ -137,6 +138,15 @@ async def sync_cmd(what, limit, symbols=None, days=450, debug=False, retry=False
         await client.aclose()
 
 
+async def backfill_shareholders(days, limit, symbols, annual):
+    await _init()
+    client = CSEClient()
+    try:
+        print("done:", await reports.backfill_snapshots(client, days, limit, symbols, annual))
+    finally:
+        await client.aclose()
+
+
 async def main(a):
     await _init()
     client = CSEClient()
@@ -163,6 +173,8 @@ if __name__ == "__main__":
         sc = sub.add_parser(nm); sc.add_argument("--limit", type=int, default=25)
         sc.add_argument("--symbols", default=""); sc.add_argument("--days", type=int, default=450); sc.add_argument("--debug", action="store_true"); sc.add_argument("--retry", action="store_true")
     sub.add_parser("import-governance").add_argument("path")
+    bs = sub.add_parser("backfill-shareholders"); bs.add_argument("--days", type=int, default=1100); bs.add_argument("--limit", type=int, default=0)
+    bs.add_argument("--symbols", default=""); bs.add_argument("--annual", action="store_true")
     for name in ("quotes", "backfill", "sync"):
         s = sub.add_parser(name); s.add_argument("--symbols", default=""); s.add_argument("--limit", type=int, default=0)
         if name != "quotes":
@@ -180,6 +192,8 @@ if __name__ == "__main__":
         asyncio.run(sync_cmd(a.cmd[5:], a.limit, [x for x in a.symbols.split(",") if x] or None, a.days, a.debug, a.retry))
     elif a.cmd == "import-financials":
         asyncio.run(import_financials(a.path))
+    elif a.cmd == "backfill-shareholders":
+        asyncio.run(backfill_shareholders(a.days, a.limit, [x for x in a.symbols.split(",") if x] or None, a.annual))
     elif a.cmd == "import-governance":
         asyncio.run(import_governance(a.path))
     else:

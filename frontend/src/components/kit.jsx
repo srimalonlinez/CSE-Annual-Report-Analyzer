@@ -154,6 +154,17 @@ export function Details({ label, children, className }) {
   );
 }
 
+/* Title row at the top of a page. */
+export const PageHeader = ({ title, description, actions }) => (
+  <div className="flex flex-wrap items-end justify-between gap-3">
+    <div className="flex min-w-0 flex-col gap-1">
+      <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
+      {description && <p className="text-sm text-muted-foreground">{description}</p>}
+    </div>
+    {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
+  </div>
+);
+
 /* Small uppercase heading inside a card. */
 export const Eyebrow = ({ children, className }) => (
   <div className={cn("text-xs font-medium tracking-wide text-muted-foreground uppercase", className)}>{children}</div>

@@ -180,29 +180,66 @@ def parse_statements(text):
     return {"period": p, "kind": kind, "issues": check_period(p)}
 
 
-SH_ROW = re.compile(r"^\s*(\d{1,2})[.)]?\s+(.+?)\s+([\d,]{5,})\s+(\d{1,3}\.\d{1,3})\s*%?\s*$")
+SH_ROW = re.compile(r"^\s*(?:(\d{1,2})[.)]?\s+)?(.+?)\s+([\d,]{4,}(?:\.\d+)?)\s+(\d{1,3}\.\d{1,4})\s*%?(?:\s|$)")   # rank optional
+# Lines inside or next to the table that are not holders: totals, share classes, holding-size bands, public-holding lines,
+# and statement items that happen to sit after the heading.
+SH_SKIP = re.compile(r"^[\d,.\s%*()-]+$|^(total|others?|sub\s*total|balance|no\.?\s+of)\b|\b(shares?\s+held|held\s+by|public|"
+                     r"voting|ordinary\s+shares|class|income|assets?|liabilit\w*|deposits?|due\s+to|revenue|profit|within|over\s+[\d,]+|"
+                     r"number\s+of|market\s+price|resident|institutions?|individuals?|category|top\s+\d+|shares?$)\b", re.I)
+# Headings CSE reports use for the table: "Twenty largest shareholders", "TOP 20 SHAREHOLDERS", "Top Twenty Share Holders",
+# "Top Share Holders", "Major Shareholders", "Major Shareholdings", "Name of Voting Shareholder".
+SH_HEAD = re.compile(r"(?:twenty[\s-]five|twenty|\d{2})\s+(?:largest|major)\b|top\s+(?:\d{2}|twenty)\b|share\s*holders?\s+information|top\s+share\s*holders|largest\s+(?:ordinary\s+)?share\s*holders|"
+                     r"major\s+share\s*holders|major\s+shareholdings|name\s+of\s+(?:voting\s+)?share\s*holders?\b", re.I)
+
+
+def _sh_rows(chunk):
+    """The first run of table rows after a heading; the table ends after a few lines that are not rows."""
+    out, names, ranks, gap = [], set(), [], 0
+    for ln in chunk.splitlines():
+        m, ok = SH_ROW.match(ln), False
+        if m:
+            name, shares, pct = re.sub(r"\s+", " ", m.group(2)).strip(" .-*"), to_number(m.group(3)), float(m.group(4))
+            rank = int(m.group(1)) if m.group(1) else None
+            ok = (shares and 0 < pct < 100 and len(name) >= 3 and not name[0].isdigit() and not SH_SKIP.search(name)
+                  and name.lower() not in names and (rank is None or ((not ranks or rank > ranks[-1]) and rank <= 30)))
+            if ok:
+                names.add(name.lower())
+                if rank is not None:
+                    ranks.append(rank)
+                out.append({"name": name, "shares": shares, "pct": pct})
+        if ok:
+            gap = 0
+        elif out:
+            gap += 1
+            if gap > 6:
+                break
+    return out
 
 
 def parse_shareholders(text):
-    """Rows of the 'twenty largest shareholders' table: rank, name, shares, percent. Returns [] when absent."""
-    low = text.lower()
-    i = low.find("largest shareholders")
-    if i < 0:
-        i = low.find("twenty largest")
-    if i < 0:
-        return []
-    out, seen = [], set()
-    for ln in text[i:i + 9000].splitlines():
-        m = SH_ROW.match(ln)
-        if not m:
+    """Rows of the largest-shareholders table: rank, name, shares, percent. Every heading found is tried and the one with
+    the most rows wins (a heading can also appear in narrative text). Returns [] when absent."""
+    best = []
+    for m in SH_HEAD.finditer(text or ""):
+        rows = _sh_rows(text[m.start():m.start() + 9000])
+        if sum(r["pct"] for r in rows) > 100.5:   # two tables run together, or lines that are not holders: unusable
             continue
-        rank, name, shares, pct = int(m.group(1)), re.sub(r"\s+", " ", m.group(2)).strip(" .-"), to_number(m.group(3)), float(m.group(4))
-        if rank in seen or rank > 25 or not shares or pct > 100:
-            continue
-        seen.add(rank)
-        out.append({"name": name, "shares": shares, "pct": pct})
-    out.sort(key=lambda r: -r["shares"])
-    return out[:20]
+        if len(rows) > len(best):
+            best = rows
+    best.sort(key=lambda r: -r["shares"])
+    return best[:20]
+
+
+def parse_public(text):
+    """Public holding disclosed with the shareholder table: {'public_pct': 26.0, 'public_holders': 5969} (either may be None)."""
+    t = text or ""
+    m = re.search(r"(?:held\s+by\s+(?:the\s+)?public|public\s+(?:share\s*)?holding)[^\d%]{0,60}?(\d{1,3}(?:\.\d{1,4})?)\s*%", t, re.I)
+    n = (re.search(r"(?:number|no\.?)\s+of\s+public\s+share\s*holders[^\d]{0,40}?([\d,]{1,9})", t, re.I)
+         or re.search(r"(?:number|no\.?)\s+of\s+share\s*holders\s+(?:who\s+hold|holding|representing)\s+the\s+public\s+holding[^\d]{0,20}?([\d,]{1,9})", t, re.I)
+         or re.search(r"public\s+holding[^\n]{0,80}?comprising\s+(?:of\s+)?([\d,]{1,9})\s+share\s*holders", t, re.I))
+    pct = float(m.group(1)) if m and float(m.group(1)) <= 100 else None
+    holders = int(n.group(1).replace(",", "")) if n and n.group(1).replace(",", "").isdigit() else None
+    return {"public_pct": pct, "public_holders": holders}
 
 
 DIV = re.compile(r"((?:first (?:and|&) final|interim|final|special|second interim|third interim)\s+)?(?:cash\s+)?dividends?[^.\n]{0,60}?"

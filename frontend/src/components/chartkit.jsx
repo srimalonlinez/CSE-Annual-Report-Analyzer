@@ -123,11 +123,11 @@ export function Bars({ rows, fmt = (v) => v, height = 220, color, vertical, labe
   domain = domain || (zero ? [(lo) => Math.min(0, lo), (hi) => Math.max(0, hi)] : ["auto", "auto"]);   // a zero line needs 0 on the axis
   return (
     <ChartContainer config={config} {...box(height, className)}>
-      <BarChart data={rows} layout={vertical ? "vertical" : "horizontal"} margin={{ top: 18, right: vertical ? 64 : 8, left: 0, bottom: 0 }}>
+      <BarChart data={rows} layout={vertical ? "vertical" : "horizontal"} margin={{ top: 18, right: vertical ? 88 : 8, left: 0, bottom: 0 }}>
         <CartesianGrid vertical={!!vertical} horizontal={!vertical} />
         {vertical ? <>
           <XAxis type="number" hide domain={domain} />
-          <YAxis type="category" dataKey="name" tickLine={false} axisLine={false} width={92} />
+          <YAxis type="category" dataKey="name" tickLine={false} axisLine={false} width={118} />
         </> : <>
           <XAxis dataKey="name" tickLine={false} axisLine={false} tickMargin={8} />
           <YAxis tickLine={false} axisLine={false} width={58} tickFormatter={fmt} domain={domain} />

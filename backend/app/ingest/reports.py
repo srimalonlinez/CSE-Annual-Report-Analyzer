@@ -4,22 +4,26 @@ Endpoint names and response keys come from third-party notes on the CSE's unoffi
 against the live site from the build environment. Run `python -m app.ingest.run probe-reports` on your server to see
 the raw responses; a shape that does not match raises ShapeError instead of guessing."""
 import asyncio
+import gzip
 import io
 import logging
 import re
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
+from pathlib import Path
 
 import httpx
 
 logging.getLogger("pypdf").setLevel(logging.CRITICAL)
 
 from ..analytics.reports import (
-    PARSER_VERSION, already_done, dps_from_text, is_financial_report, match_company, name_on_first_pages, parse_directors, parse_dividends, parse_shareholders, parse_statements, symbol_for, to_iso)
-from ..models import Company, Financials, Governance, ReportLog
+    PARSER_VERSION, already_done, dps_from_text, is_financial_report, match_company, name_on_first_pages, parse_directors, parse_dividends, parse_public, parse_shareholders, parse_statements, symbol_for, to_iso)
+from ..analytics.ownership import listing_date, quarter_end, table_date
+from ..models import Company, Financials, Governance, ReportLog, ShareSnapshot
 from .cse import ShapeError
 
 log = logging.getLogger("uvicorn.error")
 CDN = "https://cdn.cse.lk/"
+TEXT_CACHE = Path(__file__).resolve().parents[2] / "data" / "report_text"   # extracted report text, gzip
 MAX_PAGES = 90
 
 
@@ -65,7 +69,7 @@ async def _log(path, symbol, status, note=""):
     await row.save()
 
 
-async def apply_report(symbol, name, text, source_label, path=None):
+async def apply_report(symbol, name, text, source_label, path=None, listed_ms=None):
     """Parse one report's text and store what passes the checks. Returns a short human summary (used by the CLI and the log)."""
     if not name_on_first_pages(text, name):
         return "skipped", "company name not found on the first pages"
@@ -84,8 +88,12 @@ async def apply_report(symbol, name, text, source_label, path=None):
         await fin.save()
     sh = parse_shareholders(text)
     if len(sh) >= 5:
+        stmt_end = got["period"]["end"] if got and not got["issues"] else None
+        snap, how = snapshot_date(listed_ms, path, text, stmt_end)
+        if snap and await save_snapshot(symbol, sh, snap, path, how, update_latest=False, public=parse_public(text)):
+            did.append(f"shareholder snapshot {snap}")
         g = await Governance.find_one(Governance.symbol == symbol) or Governance(symbol=symbol, source=source_label)
-        as_of = got["period"]["end"] if got and not got["issues"] else None
+        as_of = snap or stmt_end
         if not g.shareholders or not g.as_of or (as_of and as_of >= str(g.as_of)[:10]):
             g.shareholders, g.source, g.as_of = sh, source_label, as_of or g.as_of
             g.updated_at = datetime.now(timezone.utc)
@@ -167,7 +175,7 @@ async def sync_reports(client, limit=25, say=print, http=None, symbols=None, sin
                 resp = await http.get(CDN + path.lstrip("/"))
                 resp.raise_for_status()
                 text = await asyncio.to_thread(pdf_text, resp.content)
-                status, note = await apply_report(sym, names[sym], text, "company report on the CSE website", path)
+                status, note = await apply_report(sym, names[sym], text, "company report on the CSE website", path, r.get("manualDate"))
             except Exception as e:  # one bad file must not stop the run
                 status, note = "skipped", f"{type(e).__name__}: {str(e)[:120]}"
             await _log(path, sym, status, note)
@@ -183,6 +191,107 @@ async def sync_reports(client, limit=25, say=print, http=None, symbols=None, sin
         if own:
             await http.aclose()
     return n, ok
+
+
+def snapshot_date(listed_ms, path, text, stmt_end=None):
+    """Date a shareholder list is "as at": the report period from the CSE listing, else the date printed next to the
+    table, else the statements' period end. -> (iso date, how) or (None, None)."""
+    listed, printed = listing_date(listed_ms, path), table_date(text)
+    if listed and date.fromisoformat(listed) == quarter_end(date.fromisoformat(listed)):
+        return listed, "listing"
+    if printed:
+        return printed, "text"
+    if listed:   # a listing date that is not a quarter end: the quarter the report covers
+        return quarter_end(date.fromisoformat(listed)).isoformat(), "listing"
+    return (stmt_end, "statements") if stmt_end else (None, None)
+
+
+async def save_snapshot(symbol, holders, as_of, path=None, how="listing", update_latest=True, public=None):
+    """Store one company's largest holders for one date (a longer list for the same date wins). With update_latest the
+    Info tab's current list (Governance) follows the newest snapshot. -> True when stored."""
+    if len(holders) < 5 or not as_of:
+        return False
+    snap = await ShareSnapshot.find_one(ShareSnapshot.symbol == symbol, ShareSnapshot.as_of == as_of)
+    if snap and len(snap.holders) > len(holders):
+        return False
+    snap = snap or ShareSnapshot(symbol=symbol, as_of=as_of)
+    snap.holders, snap.path, snap.date_source, snap.updated_at = holders, path, how, datetime.now(timezone.utc)
+    snap.public_pct, snap.public_holders = (public or {}).get("public_pct"), (public or {}).get("public_holders")
+    await snap.save()
+    if update_latest:
+        g = await Governance.find_one(Governance.symbol == symbol) or Governance(symbol=symbol, source="company report on the CSE website")
+        cur = str(g.as_of or "")[:10]
+        if not g.shareholders or not re.match(r"\d{4}-\d{2}-\d{2}", cur) or as_of >= cur:
+            g.shareholders, g.as_of, g.updated_at = holders, as_of, datetime.now(timezone.utc)
+            g.source = "company report on the CSE website"
+            await g.save()
+    return True
+
+
+def _cache_file(path):
+    return TEXT_CACHE / (re.sub(r"[^\w.-]", "_", path) + ".txt.gz")
+
+
+async def report_text(http, path):
+    """Text of one CSE report: from the local cache, else downloaded once and cached."""
+    f = _cache_file(path)
+    if f.exists():
+        return gzip.decompress(f.read_bytes()).decode("utf-8")
+    resp = await http.get(CDN + path.lstrip("/"))
+    resp.raise_for_status()
+    text = await asyncio.to_thread(pdf_text, resp.content)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_bytes(gzip.compress(text.encode("utf-8")))
+    return text
+
+
+async def backfill_snapshots(client, since_days=1100, limit=0, symbols=None, annual=False, say=print, workers=3):
+    """Read the largest-shareholders table from past quarterly reports so every company gets one snapshot per quarter.
+    Reports already turned into a snapshot are skipped; text is cached, so a rerun downloads nothing it has seen."""
+    allc = await Company.find_all().to_list()
+    cos = [(c.symbol, c.name) for c in allc if not symbols or c.symbol in symbols]
+    rows = await list_reports(client, since_days, None, say)
+    rows = [r for r in rows if str(r.get("path") or "").lower().endswith(".pdf") and is_financial_report(r.get("fileText"))
+            and (annual or "interim" in str(r.get("fileText")).lower())]
+    have = set(await ShareSnapshot.get_motor_collection().distinct("path"))
+    todo = []
+    for r in order_reports(rows):
+        sym = symbol_for(r.get("symbol"), r.get("name"), cos)
+        if sym and r["path"] not in have:
+            todo.append((r, sym))
+    todo = todo[:limit] if limit else todo
+    stats = {"reports": len(todo), "read": 0, "saved": 0, "no_table": 0, "no_date": 0, "failed": 0}
+    say(f"{len(rows)} reports listed over {since_days} days; {len(todo)} to read")
+    sem = asyncio.Semaphore(workers)
+    http = httpx.AsyncClient(timeout=90, headers={"User-Agent": client.http.headers.get("User-Agent", "")}, follow_redirects=True)
+
+    async def one(r, sym):
+        async with sem:
+            try:
+                text = await report_text(http, r["path"])
+            except Exception:  # one bad file must not stop the run
+                stats["failed"] += 1
+                return
+            stats["read"] += 1
+            sh = parse_shareholders(text)
+            if len(sh) < 5:
+                stats["no_table"] += 1
+                return
+            d, how = snapshot_date(r.get("manualDate"), r["path"], text)
+            if not d:
+                stats["no_date"] += 1
+                return
+            ok = await save_snapshot(sym, sh, d, r["path"], how, public=parse_public(text))   # await first: += across an await loses counts
+            stats["saved"] += ok
+            await asyncio.sleep(0.2)
+
+    try:
+        for i in range(0, len(todo), 30):
+            await asyncio.gather(*(one(r, s) for r, s in todo[i:i + 30]))
+            say(f"{min(i + 30, len(todo))}/{len(todo)} reports read: {stats}")
+    finally:
+        await http.aclose()
+    return stats
 
 
 async def sync_directors(client, symbols=None, say=print):

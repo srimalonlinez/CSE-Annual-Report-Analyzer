@@ -60,6 +60,36 @@ class Watch(Document):
         indexes = [IndexModel([("user_id", 1), ("symbol", 1)], unique=True)]
 
 
+class Holding(Document):
+    """One line of a user's portfolio. avg_cost is per share and should include brokerage fees."""
+    user_id: PydanticObjectId
+    symbol: str
+    shares: float
+    avg_cost: float
+    note: str = ""
+    created_at: datetime = Field(default_factory=_now)
+
+    class Settings:
+        name = "holdings"
+        indexes = [IndexModel([("user_id", 1)])]
+
+
+class Alert(Document):
+    """A user's price alert. kind: above | below | up_pct | down_pct. triggered_at is set the first time it fires."""
+    user_id: PydanticObjectId
+    symbol: str
+    kind: str
+    target: float
+    active: bool = True
+    triggered_at: datetime | None = None
+    triggered_price: float | None = None
+    created_at: datetime = Field(default_factory=_now)
+
+    class Settings:
+        name = "alerts"
+        indexes = [IndexModel([("user_id", 1)])]
+
+
 class Financials(Document):
     """Statements per company. Values in LKR (full units). source: manual | extracted (parsed from CSE disclosures)."""
     symbol: Indexed(str, unique=True)
@@ -87,6 +117,23 @@ class Governance(Document):
         name = "governance"
 
 
+class ShareSnapshot(Document):
+    """A company's largest shareholders on one date, read from one CSE report. One row per company per date, so
+    quarter-on-quarter movements and the ownership map can be worked out (Governance keeps only the latest list)."""
+    symbol: str
+    as_of: str                                              # ISO date the list is "as at"
+    holders: list[dict] = Field(default_factory=list)       # {name, shares, pct}
+    path: str | None = None                                 # CSE report file it came from
+    date_source: str = "listing"                            # listing (report period on the CSE) | text | statements
+    public_pct: float | None = None                         # % held by the public, when the report states it
+    public_holders: int | None = None                       # number of public shareholders, when stated
+    updated_at: datetime = Field(default_factory=_now)
+
+    class Settings:
+        name = "share_snapshots"
+        indexes = [IndexModel([("symbol", 1), ("as_of", 1)], unique=True), IndexModel([("path", 1)])]
+
+
 class ReportLog(Document):
     """One line per CSE report file we looked at, so each is processed once (status ok | rejected | skipped)."""
     path: Indexed(str, unique=True)
@@ -111,4 +158,4 @@ class Job(Document):
         name = "jobs"
 
 
-ALL_MODELS = [User, Company, Price, Watch, Job, Financials, Governance, ReportLog]
+ALL_MODELS = [User, Company, Price, Watch, Holding, Alert, Job, Financials, Governance, ShareSnapshot, ReportLog]
