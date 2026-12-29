@@ -1,14 +1,16 @@
 import { useEffect, useMemo, useState } from "react";
 import { CartesianGrid, Line, LineChart, XAxis, YAxis } from "recharts";
-import { ArrowDown, ArrowUp, CornerDownRight, Minus, Plus, X } from "lucide-react";
+import { ArrowDown, ArrowUp, CornerDownRight, ExternalLink, Minus, Plus, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { ChartContainer, ChartLegend, ChartLegendContent, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
+import { go } from "@/lib/router";
 import { api } from "../api";
 import { big } from "../util";
 import { Bars, Donut, PALETTE, tipFormatter } from "./chartkit";
@@ -236,31 +238,99 @@ function Movements({ symbol, onOpen }) {
 }
 
 /* ---------- market-wide groups ---------- */
+const discountText = (d) => (d == null ? "—" : d >= 0 ? `${d.toFixed(1)}% discount` : `${Math.abs(d).toFixed(1)}% premium`);
+
+/* Side panel for one holding company: what it has invested in first, then who owns it. */
+function GroupQuickView({ symbol, onClose }) {
+  const [o, setO] = useState(undefined), [err, setErr] = useState("");
+  useEffect(() => {
+    if (!symbol) return undefined;
+    let on = true; setO(undefined); setErr("");
+    api(`/ownership/${encodeURIComponent(symbol)}`).then((r) => on && setO(r), (e) => on && setErr(e.message));
+    return () => { on = false; };
+  }, [symbol]);
+  const open = (s, tab) => { onClose(); go(["company", s, tab]); };
+  const owners = (o?.owners || []).filter((r) => r.pct != null).slice(0, 5);
+  return (
+    <Sheet open={!!symbol} onOpenChange={(v) => !v && onClose()}>
+      <SheetContent className="w-full gap-0 overflow-y-auto sm:max-w-lg">
+        <SheetHeader className="border-b">
+          <SheetTitle className="pr-6 text-lg">{o?.name || short(symbol || "")}</SheetTitle>
+          <SheetDescription>Listed companies it has invested in, from their largest-shareholder tables</SheetDescription>
+        </SheetHeader>
+        {err ? <div className="p-4"><Notice error>{err}</Notice></div> : o === undefined ? <div className="p-4"><LoadingCards n={2} /></div> : (
+          <div className="flex flex-col gap-5 p-4">
+            <div className="grid grid-cols-3 gap-2">
+              <StatCard label="Value of listed stakes" value={o.look_through ? `Rs. ${big(o.look_through, 1)}` : "—"} valueClassName="text-sm"
+                sub={`${o.children.length} companies · ${o.children.filter((c) => (c.pct || 0) > 50).length} controlled`} />
+              <StatCard label="Own market value" value={o.mcap == null ? "—" : `Rs. ${big(o.mcap, 1)}`} valueClassName="text-sm" />
+              <StatCard label={o.discount == null || o.discount >= 0 ? "Holding discount" : "Premium"} value={o.discount == null ? "—" : pct(Math.abs(o.discount), 1)} valueClassName="text-sm"
+                sub={o.discount == null ? "" : o.discount >= 0 ? "Below its stakes' value" : "Above its stakes' value"} />
+            </div>
+
+            <div className="flex flex-col gap-2">
+              <Eyebrow>Invested in</Eyebrow>
+              {o.children.length ? o.children.map((c) => (
+                <Button key={c.symbol} variant="outline" className="h-auto flex-col items-stretch gap-1.5 px-3 py-2.5 text-left whitespace-normal" onClick={() => open(c.symbol, "ownership")}>
+                  <span className="flex items-start justify-between gap-2">
+                    <span className="flex min-w-0 flex-col"><span className="font-medium">{c.name}</span><span className="text-xs font-normal text-muted-foreground">{c.sector} · as at {day(c.as_of)}</span></span>
+                    <span className="flex shrink-0 flex-col items-end"><span className="font-semibold tabular-nums">{pct(c.pct)}</span>
+                      <span className="text-xs font-normal text-muted-foreground tabular-nums">{c.value == null ? "value n/a" : `Rs. ${big(c.value)}`}</span></span>
+                  </span>
+                  <span className="flex items-center gap-2"><RelationBadge text={c.relation} />
+                    {c.value && o.look_through ? <Meter value={c.value} max={o.look_through} tone="chart1" className="h-1.5 flex-1" /> : null}</span>
+                </Button>
+              )) : <Placeholder title="Not found among other listed companies' largest holders." />}
+            </div>
+
+            <div className="flex flex-col gap-2">
+              <Eyebrow>Owned by</Eyebrow>
+              {owners.length ? <div>
+                {owners.map((r) => (
+                  <div key={r.key} className="flex items-center justify-between gap-3 border-b py-2 text-sm last:border-b-0">
+                    <span className="flex min-w-0 flex-col">
+                      {r.symbol ? <CompanyLink symbol={r.symbol} name={r.name} onOpen={(s) => open(s, "ownership")} /> : <span className="truncate">{r.name}</span>}
+                      <span className="text-xs text-muted-foreground">{r.type_label}</span>
+                    </span>
+                    <span className="font-medium tabular-nums">{pct(r.pct)}</span>
+                  </div>))}
+                {o.ultimate.length > 0 && <p className="pt-2 text-xs text-muted-foreground">Ultimate listed parent: <span className="font-medium text-foreground">{o.ultimate[o.ultimate.length - 1].name}</span></p>}
+              </div> : <p className="text-sm text-muted-foreground">No shareholder list stored for this company yet.</p>}
+            </div>
+          </div>
+        )}
+        <SheetFooter className="border-t"><Button onClick={() => open(symbol, "ownership")} disabled={!symbol}><ExternalLink />Open full ownership map</Button></SheetFooter>
+      </SheetContent>
+    </Sheet>
+  );
+}
+
 export function Groups({ onOpen }) {
-  const [g, setG] = useState(undefined), [err, setErr] = useState("");
+  const [g, setG] = useState(undefined), [err, setErr] = useState(""), [sel, setSel] = useState(null);
   useEffect(() => { api("/ownership/groups?limit=40").then(setG, (e) => setErr(e.message)); }, []);
   if (err) return <Notice error>{err}</Notice>;
   if (g === undefined) return <LoadingCards n={2} />;
   if (!g.groups.length) return <Placeholder title="No links between listed companies found yet.">They appear as quarterly shareholder lists are read.</Placeholder>;
   return (<>
-    <Section title="Listed holding companies" description={`Listed companies that own stakes in other listed companies, by the market value of those stakes. Built from ${g.companies_with_snapshots} companies' recent shareholder lists (${g.links} links).`}>
+    <Section title="Listed holding companies" description={`Listed companies that own stakes in other listed companies, by the market value of those stakes. Built from ${g.companies_with_snapshots} companies' recent shareholder lists (${g.links} links). Click a company to see what it has invested in.`}>
       <Bars rows={g.groups.slice(0, 10).map((r) => ({ name: short(r.symbol), value: r.look_through }))} vertical fmt={(v) => `Rs. ${big(v, 1)}`} label="Value of listed stakes" height={56 + Math.min(10, g.groups.length) * 34} domain={[0, "auto"]} />
       <Table className="mt-4">
         <TableHeader><TableRow><TableHead>Holding company</TableHead><TableHead className="text-right">Listed stakes</TableHead><TableHead className="text-right">Value of stakes</TableHead>
           <TableHead className="text-right">Own market value</TableHead><TableHead className="text-right">Discount / premium</TableHead><TableHead>Largest stakes</TableHead></TableRow></TableHeader>
         <TableBody>{g.groups.map((r) => (
-          <TableRow key={r.symbol}>
-            <TableCell className="whitespace-normal"><CompanyLink symbol={r.symbol} name={r.name} onOpen={onOpen} /><div className="text-xs text-muted-foreground">{r.sector}</div></TableCell>
+          <TableRow key={r.symbol} className={cn("cursor-pointer", sel === r.symbol && "bg-muted")} onClick={() => setSel(r.symbol)}>
+            <TableCell className="whitespace-normal"><span className="font-medium">{r.name}</span><div className="text-xs text-muted-foreground">{r.sector}</div></TableCell>
             <TableCell className="text-right tabular-nums">{r.stakes}{r.controls ? <div className="text-xs text-muted-foreground">{r.controls} controlled</div> : null}</TableCell>
             <TableCell className="text-right tabular-nums">Rs. {big(r.look_through)}</TableCell>
             <TableCell className="text-right tabular-nums">{r.mcap == null ? "—" : `Rs. ${big(r.mcap)}`}</TableCell>
-            <TableCell className="text-right">{r.discount == null ? "—" : <Badge variant="outline" className="tabular-nums">{r.discount >= 0 ? `${r.discount.toFixed(1)}% discount` : `${Math.abs(r.discount).toFixed(1)}% premium`}</Badge>}</TableCell>
+            <TableCell className="text-right">{r.discount == null ? "—" : <Badge variant="outline" className="tabular-nums">{discountText(r.discount)}</Badge>}</TableCell>
             <TableCell className="text-xs whitespace-normal text-muted-foreground">{r.top.map((t) => `${short(t.symbol)} ${pct(t.pct, 1)}`).join(" · ")}</TableCell>
           </TableRow>))}
         </TableBody>
       </Table>
       <p className="mt-3 text-xs text-muted-foreground">Discount = how far the holding company's own market value sits below the value of the listed stakes it is seen to hold. Only top-20 stakes are visible, so values are lower bounds and companies with large unlisted businesses can show big premiums.</p>
     </Section>
+    <GroupQuickView symbol={sel} onClose={() => setSel(null)} />
   </>);
 }
 
